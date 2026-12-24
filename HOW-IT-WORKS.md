@@ -13,6 +13,10 @@ The plugin:
 3. Forces the game to render at the chosen render size with native-resolution output (`r_Width`/`r_Height` for the scene, the window stays at the screen size). Render sizes come from NGX's optimal-settings query for the mode, or from the NVIDIA factor table when the core is not up yet. Ultra Quality is the mod's own 0.83; DLSS has no such size, so its feature is created with the Quality value at that size.
 4. Hooks the stretch draw. Instead of the game's filter it hands DLSS the colour target, the depth buffer, the motion vectors, the jitter offset and the exposure settings, and copies the DLSS output into the game's full-size target. Everything on the immediate context that DLSS or the mod's own pass touches is saved before and restored after, because the game caches its D3D state and would otherwise keep stale bindings.
 
+DLAA: at render size = screen size the game still calls its stretch once a frame, before the UI, but the function does nothing, because the finished picture is already in the back buffer. The plugin uses the same hook: it copies the back buffer, gives DLSS the copy as colour input and writes the output back.
+
+The per-frame work (startup settings, menu polling, watchdog, mode switches) runs at the start of `CD3D9Renderer::RT_BeginFrame`, before the game compares its resolution settings and rebuilds its targets. Up to BETA 6 it hung on a hook in the D3D11 context's function table, which overlays and the D3D11 runtime can overwrite.
+
 ## Motion vectors
 
 DLSS needs per-pixel motion. The game has two sources and the plugin uses both:
@@ -22,8 +26,19 @@ DLSS needs per-pixel motion. The game has two sources and the plugin uses both:
 
 ## Jitter and mip bias
 
-- Each frame the plugin adds a sub-pixel offset (a Halton(2,3) sequence; the phase count grows with the upscale ratio, 8 to 64) to the camera projection, so DLSS gets different samples over time. The same offset is passed to DLSS so it can undo it.
+- Each frame the plugin adds a sub-pixel offset (a Halton(2,3) sequence; the phase count grows with the upscale ratio, 8 for DLAA up to 64) to the camera projection, so DLSS gets different samples over time. The same offset is passed to DLSS so it can undo it.
 - Texture sampling at a lower render size would pick blurrier mip levels. The plugin biases the game's samplers by `log2(renderW / nativeW)` plus the ini offset (NVIDIA's and AMD's guidance: -1.0; Intel: 0), by swapping each sampler the game binds for a biased twin from a cache, so a live mode change re-biases everything at once.
+
+## Frame generation
+
+The game is D3D11 and every frame generation library needs D3D12. With `FrameGeneration` on, the plugin gives the game its own `IDXGISwapChain` (`tools/asi/fg.h`):
+
+- The back buffer the game draws into is a D3D11 texture shared with a D3D12 device on the same adapter. `Present` copies it into the library's D3D12 swap chain, which makes the extra frames and paces them.
+- The library gets what DLSS already gets: depth and motion vectors at render size, plus the upscaled picture before the UI is drawn, so the UI comes from the finished frame and does not smear.
+- A shared fence keeps the order: the D3D11 queue signals, the D3D12 queue waits, works and signals back.
+- Frames without DLSS input (loading screens, videos) are shown as they are.
+- Two libraries: AMD FidelityFX (always 2x) and NVIDIA DLSS Frame Generation through Streamline (`tools/asi/fgsl.cpp`, C++ because of the headers), used when its files are there and the card can do it.
+- If anything fails while the swap chain is made, the game gets its normal one.
 
 ## Settings the game needs
 

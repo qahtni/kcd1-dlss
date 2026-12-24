@@ -80,10 +80,13 @@ BACK TO DLSS, OR WITHOUT OPTISCALER
 - The uninstaller (KCDDLSS-Uninstall.bat / KCDDLSS-Uninstall.sh in the game
   folder) removes the mod and the OptiScaler files it installed.
 
+FRAME GENERATION
+The mod has its own (Options > Advanced Graphics > Frame Generation, AMD
+FSR 3), see README.txt. Leave OptiScaler's frame generation off.
+
 NOT INCLUDED (NOT NEEDED FOR THIS GAME)
-fakenvapi and the frame-generation files of the OptiScaler release (FSR
-frame generation, XeFG, Nukem's dlssg-to-fsr3): the game has no frame
-generation for OptiScaler to replace.
+fakenvapi and OptiScaler's own frame generation (OptiFG, XeFG, Nukem's
+dlssg-to-fsr3).
 
 LICENCES AND SOURCE CODE
 - OptiScaler @OPTI_VERSION@: free software under the GNU General Public License

@@ -15,6 +15,8 @@
 @OPTI@#      and its FSR / XeSS files; OptiScaler.ini kept if present) to Bin/Win64, next to
 @OPTI@#      KingdomCome.exe, and sets NgxDll = OptiScaler.dll in KCDDLSS.ini. A different version.dll or
 @OPTI@#      OptiScaler.dll already there is left alone.
+#      Frame generation (install/FrameGeneration): its files go to Bin/Win64 too, their licences to
+#      Bin/Win64/KCDDLSS-Licenses. It stays off until you switch it on in the game's menu.
 #      A standalone KCDGrassFix.asi (30 FPS Grass Fix) is renamed to .off: this mod contains it.
 #   3. Steam/Proton: adds the line "version"="native,builtin" to the game's Proton prefix
 #      (DLL overrides in user.reg, backup kept), so Proton loads version.dll from the game folder.
@@ -38,6 +40,7 @@ fi
 ASI_SHA=@ASI_SHA@   # install/KCDDLSS.asi
 UAL_SHA=@UAL_SHA@   # install/version.dll
 @STD@DLSS_SHA=@DLSS_SHA@   # install/nvngx_dlss.dll
+FG_SHAS="@FG_SHAS@"   # install/FrameGeneration, name:sha256
 @OPTI@OPTI_SHA=@OPTI_SHA@   # install/OptiScaler/OptiScaler.dll
 LINE='"version"="native,builtin"'
 die() { echo; echo "ERROR: $*"; echo "Nothing more was changed."; exit 1; }
@@ -123,6 +126,8 @@ B=$GAME/Bin/Win64
 pgrep -f '[K]ingdomCome\.exe' >/dev/null && die "The game is running. Close it first."
 @STD@for f in KCDDLSS.asi KCDDLSS.ini nvngx_dlss.dll version.dll; do [ -f "$SELF/install/$f" ] || die "install/$f is missing from $SELF."; done
 @OPTI@for f in KCDDLSS.asi KCDDLSS.ini version.dll OptiScaler/OptiScaler.dll OptiScaler/OptiScaler.ini; do [ -f "$SELF/install/$f" ] || die "install/$f is missing from $SELF."; done
+for e in $FG_SHAS; do f=install/FrameGeneration/${e%%:*}
+  [ -f "$SELF/$f" ] && [ "$(sha "$SELF/$f")" = "${e#*:}" ] || die "$f is missing or damaged. Extract the archive again, or download the mod again."; done
 [ "$(sha "$SELF/install/KCDDLSS.asi")" = "$ASI_SHA" ] || die "install/KCDDLSS.asi is damaged. Download the mod again."
 [ "$(sha "$SELF/install/version.dll")" = "$UAL_SHA" ] || die "install/version.dll is damaged. Download the mod again."
 @STD@[ "$(sha "$SELF/install/nvngx_dlss.dll")" = "$DLSS_SHA" ] || die "install/nvngx_dlss.dll is damaged. Download the mod again."
@@ -137,6 +142,13 @@ else cp -f "$SELF/install/KCDDLSS.ini" "$B/KCDDLSS.ini" || die "Could not copy K
 @STD@if [ -e "$B/nvngx_dlss.dll" ]; then echo "DLSS: Bin/Win64/nvngx_dlss.dll is already there. Kept."
 @STD@else cp -f "$SELF/install/nvngx_dlss.dll" "$B/nvngx_dlss.dll" || { rm -f "$B/nvngx_dlss.dll"; die "Could not copy nvngx_dlss.dll to $B (disk full?). The half-copied file was removed."; }
 @STD@     cp -f "$SELF/install/NVIDIA-DLSS-LICENSE.txt" "$B/NVIDIA-DLSS-LICENSE.txt" 2>/dev/null; echo "DLSS: Bin/Win64/nvngx_dlss.dll copied (NVIDIA DLSS @DLSS_VERSION@)."; fi
+# Frame generation (off until switched on in the menu). AMD's and NVIDIA's libraries that are already there stay; the sl.* files must match the mod.
+for e in $FG_SHAS; do f=${e%%:*}
+  case $f in sl.*) ;; *) [ -e "$B/$f" ] && { echo "Frame generation: Bin/Win64/$f is already there. Kept."; continue; };; esac
+  cp -f "$SELF/install/FrameGeneration/$f" "$B/$f" || { rm -f "$B/$f"; die "Could not copy $f to $B (disk full?). The half-copied file was removed."; }
+done
+mkdir -p "$B/KCDDLSS-Licenses" && cp -f "$SELF/install/FrameGeneration/Licenses/"* "$B/KCDDLSS-Licenses/" 2>/dev/null
+echo "Frame generation: its files are in Bin/Win64. It is off until you switch it on in the game's menu."
 @OPTI@# OptiScaler: a different OptiScaler.dll already there is the user's own setup and stays.
 @OPTI@if [ -e "$B/OptiScaler.dll" ] && [ "$(sha "$B/OptiScaler.dll")" != "$OPTI_SHA" ]; then
 @OPTI@  echo "OptiScaler: Bin/Win64/OptiScaler.dll is already there and is a different file. Left alone, the mod uses it."

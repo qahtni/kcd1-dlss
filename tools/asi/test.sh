@@ -1,5 +1,5 @@
 #!/bin/bash
-# test.sh: every offline check of the plugin in one command (no game, no GPU, about 30 s). Run before every install.
+# test.sh: every offline check of the plugin in one command (no game, no GPU, about 45 s; everything after the build runs in parallel). Run before every install.
 #   ./test.sh          all steps          ./test.sh -v    also print each step's full output
 # Steps: 1 build (both plugins, no new warnings)  2 address table vs the stock Steam DLL (python)  3 resolver test (wine)
 #        4 unit test: parsers, ini, masked compare, every shader through D3DCompile (wine)
@@ -29,23 +29,30 @@ s_table() { python3 addr_check.py addr_sig.h "$DLL" --steam; }
 s_resolver() { x86_64-w64-mingw32-gcc -O2 -o $T/addr_test.exe addr_test.c && wine $T/addr_test.exe "$(winepath -w "$DLL")"; }
 s_unit() {
   x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
-    -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,unit_entry -I. -o $T/unit_test.exe test/unit_test.c \
+    -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,unit_entry -I. -isystem ffx -o $T/unit_test.exe test/unit_test.c out/fgsl.o \
     -lkernel32 -ladvapi32 -luser32 || return 1
   mkdir -p $T/unit; ( cd $T/unit && timeout 120 wine ../unit_test.exe )
 }
 s_host() {  # s_host release|debug
   local d=$T/host-$1 asi=out/KCDDLSS.asi; [ "$1" = debug ] && asi=out/KCDDLSS-debug.asi
-  x86_64-w64-mingw32-gcc -O2 -o $T/host_test.exe test/host_test.c || return 1
-  mkdir -p $d; cp $asi $d/KCDDLSS.asi; printf 'Mode = Performance\r\nGIFullRes = 2\r\nInventoryFix = 0\r\nSharpness = 0.5\r\n' > $d/KCDDLSS.ini
-  ( cd $d && timeout 120 wine ../host_test.exe . "$(winepath -w "$DLL")" ../../checks.txt )
+  mkdir -p $d; x86_64-w64-mingw32-gcc -O2 -o $d/host_test.exe test/host_test.c || return 1
+  cp $asi $d/KCDDLSS.asi; printf 'Mode = Performance\r\nGIFullRes = 2\r\nInventoryFix = 0\r\nSharpness = 0.5\r\n' > $d/KCDDLSS.ini
+  ( cd $d && timeout 120 wine ./host_test.exe . "$(winepath -w "$DLL")" ../../checks.txt )
 }
 [ -f "$DLL" ] || { echo "FAIL  stock WHGame.dll not found at $DLL"; exit 1; }
+par() {  # par NAME CMD...: like step, in the background; result line and exit code go to test/tmp
+  ( fails=0; step "$@" > $T/$1.line; exit $fails ) &
+  pids="$pids $!"; names="$names $1"
+}
 step build s_build
-step table s_table
-step resolver s_resolver
-step unit s_unit
-step host-rel s_host release
-step host-dbg s_host debug
-if [ -x ../asi-hot/hot/test/run_test.sh ]; then step hot ../asi-hot/hot/test/run_test.sh; fi
+pids=""; names=""
+par table s_table
+par resolver s_resolver
+par unit s_unit
+par host-rel s_host release
+par host-dbg s_host debug
+if [ -x ../asi-hot/hot/test/run_test.sh ]; then par hot ../asi-hot/hot/test/run_test.sh; fi
+for p in $pids; do wait $p || fails=$((fails+1)); done
+for n in $names; do cat $T/$n.line; done
 if [ $fails = 0 ]; then echo "ALL OK"; else echo "$fails STEP(S) FAILED"; fi
 exit $fails

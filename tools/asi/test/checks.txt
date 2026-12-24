@@ -1,6 +1,6 @@
 # Lines the plugin must (+) or must not (-) write when it installs itself into the stock Steam WHGame.dll (host_test.c).
 # The test ini sets: Mode = Performance, GIFullRes = 2, InventoryFix = 0, Sharpness = 0.5
-+KCD DLSS 0.
++KCD DLSS 1.
 +Sharpness 50%
 +Mode 0 (-1 auto)
 +GIFullRes 2, InventoryFix 0

@@ -6,7 +6,8 @@ rem or from the extracted archive (it then finds the game the same way the insta
 rem the game folder onto this file).
 rem What it does:
 rem   1. Deletes Bin\Win64\KCDDLSS.asi, KCDDLSS.ini, KCDDLSS.log, KCDDLSS_*.ppm and nvngx_dlss.dll
-rem      (only the copy this mod installed, recognised by its size).
+rem      (only the copy this mod installed, recognised by its size), and the frame generation files
+rem      (also recognised by their size) with KCDDLSS-Licenses.
 rem   2. Renames KCDGrassFix.asi.off back to KCDGrassFix.asi (the standalone 30 FPS Grass Fix).
 rem   3. Deletes Bin\Win64\version.dll if it is the loader this mod installed and no other .asi
 rem      plugin is left in Bin\Win64 (another plugin would still need it).
@@ -36,6 +37,9 @@ if not exist "%B%\nvngx_dlss.dll" goto :grass
 call :size "%B%\nvngx_dlss.dll" CUR
 if "%CUR%"=="%DLSS_SIZE%" (del /q "%B%\nvngx_dlss.dll" "%B%\NVIDIA-DLSS-LICENSE.txt" 2>nul & echo DLSS: Bin\Win64\nvngx_dlss.dll removed.) else (echo DLSS: Bin\Win64\nvngx_dlss.dll is not the file this mod installs. Left alone.)
 :grass
+for %%F in (@FG_SIZES@) do for /f "tokens=1,2 delims=:" %%X in ("%%F") do call :fgdel "%%X" %%Y
+if exist "%B%\KCDDLSS-Licenses" rmdir /s /q "%B%\KCDDLSS-Licenses"
+echo Frame generation: its files removed from Bin\Win64.
 @OPTI@if not exist "%B%\OptiScaler.dll" goto :optidone
 @OPTI@call :size "%B%\OptiScaler.dll" CUR
 @OPTI@if not "%CUR%"=="%OPTI_SIZE%" (echo OptiScaler: Bin\Win64\OptiScaler.dll is not the file this mod installs. Left alone.& goto :optidone)
@@ -91,6 +95,11 @@ exit /b 1
 
 :size
 set "%~2=%~z1"
+exit /b
+:fgdel
+if not exist "%B%\%~1" exit /b
+call :size "%B%\%~1" CUR
+if "%CUR%"=="%~2" (del /q "%B%\%~1" 2>nul) else (echo Frame generation: Bin\Win64\%~1 is not the file this mod installs. Left alone.)
 exit /b
 
 rem Game folder search: around this file, the dragged folder, Steam libraries, GOG/Epic defaults.

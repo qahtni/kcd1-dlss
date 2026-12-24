@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0 (2026-12-24)
+
+- New: frame generation, off by default. Row "Frame Generation" in Options > Advanced Graphics (Off, 2x; 3x and 4x on a GeForce RTX 50), `FrameGeneration = 0 / 2 / 3 / 4` in `KCDDLSS.ini`, console `r_DLSSFrameGen`. It needs a DLSS mode or DLAA, and a restart after switching it on; off and on again works live.
+- Two libraries: NVIDIA DLSS Frame Generation through Streamline 2.14.16 on GeForce RTX 40 / 50 under Windows, AMD FidelityFX (FSR 3) on every other card and on Linux. If DLSS Frame Generation cannot start, FSR 3 is used and `KCDDLSS.log` says why. `FrameGenerationType = Auto / FSR / DLSS` overrides the choice; `FrameGenerationModel = 1` lets AMD's library pick its newest model.
+- Tested at 2x: RTX 4070 on Windows 11 with both libraries, RX 9070 XT on Linux (Proton 11) with FSR 3 at 4K. 3x and 4x are untested (no RTX 50 here). A multiplier the card cannot do is lowered to the card's maximum.
+- With frame generation on, fullscreen is a borderless window. With it off the plugin does not touch the swap chain.
+
+## 1.0.0 (2026-12-23)
+
+- New: DLAA (DLSS at native resolution) in the DLSS / Upscaling row, `Mode = DLAA` in `KCDDLSS.ini`. At render size = screen size the game draws its finished picture straight into the back buffer; the plugin copies it, runs DLSS on the copy (NGX quality value 5, preset K or F) and writes the result back before the UI is drawn. Jitter, motion vectors, mip bias and the inventory outline fix work as in the other modes.
+- Fix: the menu row went back to Off after Apply and DLSS never started. With the Steam overlay of December 2026 the D3D11 runtime writes its own functions back into the device context's function table after the plugin has hooked it, and all of the plugin's per-frame work hung on that hook. The work now runs at the start of the renderer's own frame function (`CD3D9Renderer::RT_BeginFrame`), and lost context hooks are put back every frame. Reproduced with BETA 6 on the PC, gone with this build.
+- Mode switches happen at the frame start. Before the game rebuilds its render targets the plugin waits until the GPU has finished the last upscale and frees the DLSS feature; it also holds the textures DLSS reads for a few frames. This is meant for the reported crash on quick mode switches, which could not be reproduced here with this mod alone (BETA 6's switching also survived 113 switches).
+- Fix: a dark edge, one render pixel wide, on one side of the character in the inventory. BETA 6's outline fix took the jitter out of the depth with the next frame's offset and the wrong sign.
+- `Mode = Native` / Off no longer runs DLSS when the game's own "1280x720 > 1080p" resolution entries are used, and the last jitter offset is cleared.
+
 ## BETA 6 (2026-11-16)
 
 Plugin build 0.8.2 (same number, small iteration).

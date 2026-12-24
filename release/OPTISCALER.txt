@@ -34,8 +34,8 @@ WINDOWS
      the D3D12_Optiscaler folder (D3D12Core.dll inside)
    Do NOT rename OptiScaler.dll to dxgi.dll / winmm.dll / nvngx.dll as the
    OptiScaler wiki suggests for other games: here the mod loads it by
-   name. Leave fakenvapi and the frame-generation files out, the game has
-   no frame generation to replace.
+   name. Leave fakenvapi and its frame-generation files out, the mod has
+   its own frame generation (README.txt).
 3. Open Bin\Win64\KCDDLSS.ini in a text editor and change the line
      NgxDll =
    to

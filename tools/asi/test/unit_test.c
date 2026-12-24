@@ -19,27 +19,32 @@ void unit_entry(void)
 {
     static const BYTE a[4] = { 1, 2, 3, 4 }, b[4] = { 1, 9, 3, 4 }, m[4] = { 1, 0, 1, 1 }, m2[4] = { 1, 1, 1, 1 };
     HANDLE h; DWORD w; HMODULE dc; PFN_D3DCompile compile; int v = 0, i; char cmd[64]; const char *c;
-    static const char ini[] = "; comment\r\nMode = Performance\r\nGIFullRes = 2 ; trailing\r\ninventoryfix=0\r\nSharpness = 0.5\r\nMipBiasOffset = -0.75\r\nUnknownKey = 7\r\n";
+    static const char ini[] = "; comment\r\nMode = Performance\r\nGIFullRes = 2 ; trailing\r\ninventoryfix=0\r\nSharpness = 0.5\r\nMipBiasOffset = -0.75\r\nFrameGeneration = 3\r\nFrameGenerationType = FSR\r\nUnknownKey = 7\r\n";
     InitializeCriticalSection(&g_log_cs);
     /* parsers */
     T(streq("abc", "abc")); T(!streq("abc", "abd")); T(!streq("ab", "abc"));
     T(ci_eq("GIFullRes", "gifullres")); T(!ci_eq("GIFullRes2", "gifullres")); T(!ci_eq("GIFull", "gifullres"));
     T(t_near(parse_num("1"), 1)); T(t_near(parse_num(" -0.75"), -0.75f)); T(t_near(parse_num("0.83"), 0.83f)); T(t_near(parse_num("12abc"), 12)); T(t_near(parse_num(""), 0));
     T(mode_parse("Performance") == 0); T(mode_parse("balanced") == 1); T(mode_parse("QUALITY") == 2); T(mode_parse("UltraPerformance") == 3);
-    T(mode_parse("UltraQuality") == 4); T(mode_parse("Native") == 5); T(mode_parse("Auto") == -1); T(mode_parse("nonsense") == -2);
-    for (i = 0; i < 6; i++) T(mode_parse(MODE_NAMES[i]) == i);
+    T(mode_parse("UltraQuality") == 4); T(mode_parse("Native") == 5); T(mode_parse("DLAA") == 6); T(mode_parse("off") == 5); T(mode_quality(6) == 5); T(mode_quality(2) == 2); T(mode_parse("Auto") == -1); T(mode_parse("nonsense") == -2);
+    for (i = 0; i <= MODE_LAST; i++) { T(mode_parse(MODE_NAMES[i]) == i); T(MENU2MODE[mode2menu(i)] == i); }
     T(preset_parse("Transformer", &v) == 0); T(preset_parse("cnn", &v) == 1); T(preset_parse("Default", &v) == 2);
     T(preset_parse("k", &v) == 3 && v == 11); T(preset_parse("D", &v) == -1); T(preset_parse("zz", &v) == -1);
     T(mode2menu(4) == 1); T(mode2menu(2) == 2); T(mode2menu(1) == 3); T(mode2menu(0) == 4); T(mode2menu(3) == 5);
+    /* 1.1.0 frame generation: the ini / cvar number, the RTX model number */
+    T(fg_parse("0") == 0); T(fg_parse("off") == 0); T(fg_parse("Off") == 0); T(fg_parse("1") == 2); T(fg_parse("On") == 2); T(fg_parse("2") == 2); T(fg_parse("2x") == 2);
+    T(fg_parse("3") == 3); T(fg_parse("4x") == 4); T(fg_parse("6") == 6); T(fg_parse("99") == 6); T(fg_parse("-3") == 0); T(fg_parse("") == 0); T(fg_parse("nonsense") == 0);
+    rtx_note(L"AMD Radeon RX 9070 XT"); T(g_rtx == 0); rtx_note(L"NVIDIA GeForce GTX 1070"); T(g_rtx == 0); rtx_note(L"NVIDIA GeForce RTX 4070"); T(g_rtx == 4070);
+    rtx_note(L"NVIDIA GeForce RTX 3050 Laptop GPU"); T(g_rtx == 4070); rtx_note(L"NVIDIA GeForce RTX 5070 Ti Laptop GPU"); T(g_rtx == 5070); g_rtx = 0;
     /* masked compare used by the byte-patch guards */
     T(same_m(a, a, m2, 4)); T(!same_m(a, b, m2, 4)); T(same_m(a, b, m, 4));
     /* ini: defaults, then a file in the current directory */
-    T(g_cfg.invfix == 1); T(g_cfg.gifull == 1); T(g_cfg.dlss == 1); T(g_cfg.prereq == 1); T(g_cfg.saveres == 1); T(streq(g_cfg.exec, "fxwrap WaterRipples"));
+    T(g_cfg.invfix == 1); T(g_cfg.gifull == 1); T(g_cfg.dlss == 1); T(g_cfg.prereq == 1); T(g_cfg.saveres == 1); T(g_cfg.fg == 0); T(g_cfg.fgtype == 0); T(streq(g_cfg.exec, "fxwrap WaterRipples"));
     g_dir[0] = L'.'; g_dir[1] = 0;
     h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     T(h != INVALID_HANDLE_VALUE); WriteFile(h, ini, sizeof ini - 1, &w, NULL); CloseHandle(h);
     cfg_load();
-    T(g_cfg.mode == 0); T(g_cfg.gifull == 2); T(g_cfg.invfix == 0); T(t_near(g_cfg.sharpness, 0.5f)); T(t_near(g_cfg.mipoff, -0.75f)); T(g_cfg.dlss == 1); T(streq(g_cfg.exec, "fxwrap WaterRipples"));   /* no Exec line: the built-in blue-flash fix stays */
+    T(g_cfg.mode == 0); T(g_cfg.gifull == 2); T(g_cfg.invfix == 0); T(t_near(g_cfg.sharpness, 0.5f)); T(t_near(g_cfg.mipoff, -0.75f)); T(g_cfg.fg == 3); T(g_cfg.fgtype == 1); T(g_cfg.dlss == 1); T(streq(g_cfg.exec, "fxwrap WaterRipples"));   /* no Exec line: the built-in blue-flash fix stays */
     /* Steam Deck hardware check: this machine is not one; with the registry strings of a Deck it is, and GIFullRes 1 turns off (2 stays) */
     deck_detect(); T(g_deck == 0);
     { static const char K[] = "HARDWARE\\DESCRIPTION\\System\\BIOS"; char mf0[48] = "", pn0[48] = ""; DWORD sz;

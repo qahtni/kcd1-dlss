@@ -15,6 +15,8 @@ rem   1. Checks the game is closed.
 @OPTI@rem      OptiScaler.dll and its FSR / XeSS files; OptiScaler.ini kept if you already have one) to
 @OPTI@rem      Bin\Win64, next to KingdomCome.exe, and sets NgxDll = OptiScaler.dll in KCDDLSS.ini.
 @OPTI@rem      A different version.dll or OptiScaler.dll that is already there is left alone.
+rem      Frame generation (install\FrameGeneration): its files go to Bin\Win64 too, their licences to
+rem      Bin\Win64\KCDDLSS-Licenses. It stays off until you switch it on in the game's menu.
 rem   3. Renames a standalone KCDGrassFix.asi (30 FPS Grass Fix) to KCDGrassFix.asi.off: this mod
 rem      contains the same fix. The uninstaller renames it back.
 rem   4. Copies the uninstaller to the game folder as KCDDLSS-Uninstall.bat.
@@ -36,6 +38,8 @@ set "B=%GAME%\Bin\Win64"
 tasklist /fi "imagename eq KingdomCome.exe" 2>nul | find /i "KingdomCome.exe" >nul && goto :running
 @STD@for %%F in (KCDDLSS.asi KCDDLSS.ini nvngx_dlss.dll version.dll) do if not exist "%SELF%\install\%%F" (set "ERR=install\%%F is missing from the extracted folder." & goto :fail)
 @OPTI@for %%F in (KCDDLSS.asi KCDDLSS.ini version.dll OptiScaler\OptiScaler.dll OptiScaler\OptiScaler.ini) do if not exist "%SELF%\install\%%F" (set "ERR=install\%%F is missing from the extracted folder." & goto :fail)
+for %%F in (@FG_SIZES@) do for /f "tokens=1,2 delims=:" %%X in ("%%F") do call :fgcheck "%%X" %%Y
+if defined BAD (set "ERR=install\FrameGeneration\%BAD% is missing or damaged. Extract the archive again, or download the mod again." & goto :fail)
 call :size "%SELF%\install\KCDDLSS.asi" SZ
 if not "%SZ%"=="%ASI_SIZE%" (set "ERR=install\KCDDLSS.asi is damaged. Download the mod again." & goto :fail)
 call :size "%SELF%\install\version.dll" SZ
@@ -84,6 +88,13 @@ if exist "%B%\KCDDLSS.ini" (
 @OPTI@set "KINI=%B%\KCDDLSS.ini"
 @OPTI@powershell -NoProfile -ExecutionPolicy Bypass -Command "$f=$env:KINI; $n=0; $t=@([IO.File]::ReadAllLines($f) | ForEach-Object { if ($_ -match '^\s*NgxDll\s*=') { $n++; 'NgxDll = OptiScaler.dll' } else { $_ } }); if ($n -eq 0) { $t += 'NgxDll = OptiScaler.dll' }; [IO.File]::WriteAllLines($f, $t)" >nul 2>&1
 @OPTI@findstr /r /i /c:"^NgxDll = OptiScaler\.dll" "%KINI%" >nul && echo Settings: KCDDLSS.ini set to NgxDll = OptiScaler.dll ^(the mod uses OptiScaler^). || echo Settings: could not edit KCDDLSS.ini. Set the line NgxDll = OptiScaler.dll in Bin\Win64\KCDDLSS.ini yourself.
+rem Frame generation (off until switched on in the menu). AMD's and NVIDIA's libraries that are already there stay; the sl.* files must match the mod.
+set "FGERR="
+for %%F in (@FG_SIZES@) do for /f "tokens=1 delims=:" %%X in ("%%F") do call :fgcopy "%%X"
+if defined FGERR goto :copyfail
+if not exist "%B%\KCDDLSS-Licenses" mkdir "%B%\KCDDLSS-Licenses"
+copy /y "%SELF%\install\FrameGeneration\Licenses\*.*" "%B%\KCDDLSS-Licenses" >nul 2>nul
+echo Frame generation: its files are in Bin\Win64. It is off until you switch it on in the game's menu.
 rem The loader goes in twice: on some PCs another program loads the Windows version.dll first and ours is skipped
 rem (no KCDDLSS.log, no error). The game also asks for dinput8.dll by name, so the same file under that name is the fallback.
 set "CUR2="
@@ -118,6 +129,7 @@ echo.
 echo Done. No launch options are needed on Windows. Start the game.
 echo Bin\Win64\KCDDLSS.log then shows "dlss: CreateFeature ... result 0x1" once the menu is up.
 echo DLSS mode: Options ^> Advanced Graphics ^> "DLSS / Upscaling" in the game, or Bin\Win64\KCDDLSS.ini.
+echo Frame generation: the "Frame Generation" row on the same page, then restart the game.
 echo Not working? Double-click Report-Windows.bat in this folder and post the text it shows.
 @STD@echo AMD / Intel GPU: see README.txt, section "FSR / XeSS through OptiScaler".
 @OPTI@echo Upscaler: OptiScaler. In the game press Insert for its overlay ^(FSR or XeSS^). More: OPTISCALER.txt.
@@ -148,6 +160,16 @@ exit /b 1
 
 :size
 set "%~2=%~z1"
+exit /b
+:fgcheck
+set "SZ="
+if exist "%SELF%\install\FrameGeneration\%~1" call :size "%SELF%\install\FrameGeneration\%~1" SZ
+if not "%SZ%"=="%~2" set "BAD=%~1"
+exit /b
+:fgcopy
+set "K=%~1"
+if exist "%B%\%~1" if /i not "%K:~0,3%"=="sl." (echo Frame generation: Bin\Win64\%~1 is already there. Kept.& exit /b)
+copy /y /b "%SELF%\install\FrameGeneration\%~1" "%B%\%~1" >nul || (set "FGERR=1" & del /q "%B%\%~1" 2>nul)
 exit /b
 
 rem Game folder search: around this file, the dragged folder, Steam libraries, GOG/Epic defaults.

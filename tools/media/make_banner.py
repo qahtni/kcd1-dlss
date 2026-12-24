@@ -42,15 +42,17 @@ def ink(a):
 
 TITLE, SUB = os.environ.get('KCD_TITLE', 'DLSS 4 Upscaler'), os.environ.get('KCD_SUB', 'Super Resolution in the Options Menu')
 title, sub, small = ink(text(TITLE, 78)), ink(text(SUB, 36)), ink(text('Kingdom Come: Deliverance', 27))
-beta = ink(text('BETA', 78))   # as big as the title, above it (user 2026-11-08)
+LABEL = os.environ.get('KCD_LABEL', '')   # e.g. BETA: as big as the title, above it
+beta = ink(text(LABEL, 78)) if LABEL else None
 gap_rule, gap_small = 16, 20
 gap_beta = 12
-block = beta.height + gap_beta + title.height + 2 * gap_rule + 2 + sub.height + gap_small + small.height
+above = beta.height + gap_beta if beta else 0
+block = above + title.height + 2 * gap_rule + 2 + sub.height + gap_small + small.height
 y0 = (H - block) // 2
 x = 58
-y = y0 + beta.height + gap_beta
+y = y0 + above
 rule_y = y + title.height + gap_rule
-lines = [(beta, (225, 190, 120), y0), (title, (240, 228, 200), y), (sub, (225, 210, 175), rule_y + 2 + gap_rule),
+lines = ([(beta, (225, 190, 120), y0)] if beta else []) + [(title, (240, 228, 200), y), (sub, (225, 210, 175), rule_y + 2 + gap_rule),
          (small, (190, 180, 160), rule_y + 2 + gap_rule + sub.height + gap_small)]
 shadow = Image.new('L', (W, H), 0)
 for a, c, ly in lines:

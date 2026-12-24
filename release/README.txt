@@ -17,6 +17,9 @@ motion vectors, a camera jitter added by the mod, and texture detail kept
 sharp (mip bias). On AMD and Intel cards the same hook drives FSR 3.1,
 FSR 4 or XeSS through OptiScaler, see OPTISCALER.txt.
 
+Frame generation is in it too (off by default): NVIDIA DLSS Frame
+Generation on GeForce RTX 40 and 50, AMD FSR 3 on every other card.
+
 The mod also contains the 30 FPS Grass Fix (grass animates at the real
 frame rate) and removes the forced sharpening in conversations.
 
@@ -25,6 +28,9 @@ REQUIREMENTS
 @STD@  DLSS is version @DLSS_VERSION@). Other cards: OPTISCALER.txt.
 @OPTI@- Any DirectX 11 graphics card. FSR 4 needs a Radeon RX 7000 / 9000;
 @OPTI@  XeSS runs best on Intel Arc. Details: OPTISCALER.txt.
+- Frame generation (optional): any of these cards. DLSS Frame Generation
+  needs a GeForce RTX 40 or 50, Windows 10 2004 or newer and "Hardware-
+  accelerated GPU scheduling" on (Windows Settings > Display > Graphics).
 - Windows, or Steam Deck / Linux with Proton (installer included).
 - Game version 1.9.8 (Steam). On any other version the plugin finds nothing
   it knows, changes nothing and says so in KCDDLSS.log.
@@ -39,6 +45,11 @@ FILES IN THIS ARCHIVE
 @OPTI@- install\OptiScaler\: OptiScaler @OPTI_VERSION@ (OptiScaler.dll, OptiScaler.ini and the
 @OPTI@  AMD FSR and Intel XeSS files it uses), their licences in
 @OPTI@  install\OptiScaler\Licenses. OPTISCALER.txt says where the source code is.
+- install\FrameGeneration\: AMD FSR 3 Frame Generation
+@STD@  (amd_fidelityfx_framegeneration_dx12.dll), NVIDIA DLSS Frame Generation
+@STD@  (nvngx_dlssg.dll) and NVIDIA Streamline 2.14.16, which runs it (sl.*.dll),
+@OPTI@  (amd_fidelityfx_framegeneration_dx12.dll)
+  with their licences.
 - install\version.dll: Ultimate ASI Loader 10.0.2 by ThirteenAG (MIT
   licence, install\Ultimate-ASI-Loader-LICENSE.txt). It loads .asi plugins.
   The installer also puts a second copy next to it as dinput8.dll, for PCs
@@ -54,9 +65,10 @@ INSTALL (WINDOWS)
 1. Extract the archive anywhere, for example to Downloads.
 2. Double-click Install-Windows.bat in the extracted folder.
 It finds the game in your Steam libraries (else GOG / Epic default folders)
-@STD@and copies the four files to Bin\Win64.
-@OPTI@and copies the files to Bin\Win64 (the mod, its settings, the loader and
-@OPTI@OptiScaler), then sets NgxDll = OptiScaler.dll in KCDDLSS.ini.
+@STD@and copies the mod, its settings, DLSS, the loader and the frame generation
+@STD@files to Bin\Win64.
+@OPTI@and copies the files to Bin\Win64 (the mod, its settings, the loader, the
+@OPTI@frame generation file and OptiScaler), then sets NgxDll = OptiScaler.dll in KCDDLSS.ini.
 If it can't find the game, drag the game folder onto Install-Windows.bat.
 Windows needs no launch options.
 If you have the standalone 30 FPS Grass Fix, the installer sets it aside
@@ -99,6 +111,8 @@ Manage > Browse local files.
 @OPTI@   (the folder with KingdomCome.exe). In Bin\Win64\KCDDLSS.ini set the line
 @OPTI@   NgxDll = OptiScaler.dll. Copy version.dll a second time and name the
 @OPTI@   copy dinput8.dll.
+   For frame generation also copy the .dll files of install\FrameGeneration
+   into Bin\Win64.
    Coming from BETA 1 or 2: delete the folder Mods\KCDDLSS (and its line in
    Mods\mod_order.txt); the plugin draws the menu rows itself now.
 2. Steam Deck / Linux only: set the game's launch options to
@@ -128,35 +142,60 @@ Your screen resolution and everything else in the options stay yours. The
 values are set in memory only and are not written to your profile.
 
 THE DLSS SETTINGS IN THE GAME'S MENU
-Options > Advanced Graphics has two new rows:
-- "DLSS / Upscaling": Off, Ultra Quality, Quality, Balanced, Performance,
-  Ultra Perf (= Ultra Performance; the menu field is too narrow for the
-  full word). Off = no DLSS, native resolution. Render scale 0.83 / 0.67 /
-  0.58 / 0.5 / 0.33 of your screen size. Ultra Quality is for DLSS's
-  anti-aliasing with the least upscaling. There is no DLAA mode (DLSS at native resolution);
-  Quality is the sharpest the mod offers.
+Options > Advanced Graphics has three new rows:
+- "DLSS / Upscaling": Off, DLAA, Ultra Quality, Quality, Balanced,
+  Performance, Ultra Perf (= Ultra Performance; the menu field is too
+  narrow for the full word). Off = no DLSS, native resolution. DLAA =
+  native resolution with DLSS as the anti-aliasing: the best picture, and
+  it costs more than Off. The others render at 0.83 / 0.67 / 0.58 / 0.5 /
+  0.33 of your screen size.
 - "DLSS Model": Transformer (the DLSS 4 model: sharper, more stable, a
   little more GPU time) or CNN (the classic DLSS 3 model).
-On a PC without an upscaler (no NVIDIA card and no OptiScaler) both rows
+- "Frame Generation": Off or 2x; on a GeForce RTX 50 also 3x and 4x. See
+  the next section.
+On a PC without an upscaler (no NVIDIA card and no OptiScaler) the DLSS rows
 show "Unsupported" and cannot be changed; the game renders at native size.
-Both switch live (no Apply needed; Apply is fine too) and are saved into
+The DLSS rows switch live (no Apply needed; Apply is fine too) and are saved into
 Bin\Win64\KCDDLSS.ini (Mode = and Preset =), so they stick across starts.
-If the rows are missing, KCDDLSS.log says why (a "menu:" line); both
+If the rows are missing, KCDDLSS.log says why (a "menu:" line); all
 can always be set in the ini instead. A few of the mod's lines (version,
 mode and model changes, failures) also appear in the game's console (tilde
 key) and in kcd.log, prefixed [KCDDLSS]; the full log is
 Bin\Win64\KCDDLSS.log.
 
+FRAME GENERATION (off by default)
+Shows extra frames between two frames of the game, so motion looks smoother.
+The game itself does not run faster, and it adds a little input delay.
+1. Pick a DLSS mode or DLAA in the "DLSS / Upscaling" row.
+2. Set "Frame Generation" to 2x, press Confirm and restart the game. After
+   that it can be switched off and on again without a restart.
+3. Turn VSync off (use G-Sync / FreeSync if you have it). With VSync on, a
+   60 Hz screen shows 30 game frames + 30 generated ones.
+It feels best from about 60 fps without it.
+@STD@GeForce RTX 40 and 50 use DLSS Frame Generation, every other card and Linux
+@STD@use AMD FSR 3. If DLSS Frame Generation cannot start, the mod takes FSR 3
+@STD@and KCDDLSS.log says why ("fg:" lines).
+@STD@3x and 4x are NOT TESTED: the author has no GeForce RTX 50. 2x is tested on
+@STD@an RTX 4070. If more is set than the card can do, its maximum is used.
+@OPTI@This download uses AMD FSR 3 for it on every card, always 2x. DLSS Frame
+@OPTI@Generation (GeForce RTX 40 / 50) is in the standard download.
+Leave OptiScaler's own frame generation, and driver features such as AMD
+Fluid Motion Frames or NVIDIA Smooth Motion, off with it.
+With it on, "Fullscreen" is a borderless window over the whole screen.
+With frame generation off the mod starts exactly as before.
+
 SETTINGS (Bin\Win64\KCDDLSS.ini, read at every start)
 Mode = Performance (default), Balanced, Quality, UltraQuality (0.83 render
-  scale, DLSS anti-aliasing with the least upscaling), UltraPerformance, Native
-  (DLSS off, the game renders at your screen size). An old "Mode = Auto"
+  scale), DLAA (your screen size, DLSS as the anti-aliasing),
+  UltraPerformance, Native (DLSS off, the game renders at your screen size). An old "Mode = Auto"
   line now starts as Quality. The menu
   row above writes this line. Render sizes follow NVIDIA's values: Quality
   2560x1440, Balanced 2227x1253, Performance 1920x1080, Ultra Performance
   1280x720 at 4K; Ultra Quality is the mod's own 0.83 (3187x1793 at 4K).
 Preset = Transformer (default, the DLSS 310 "Transformer" model), CNN (the
   older DLSS 3 look) or Default.
+FrameGeneration = 0 (off, default) or 2 (2x); GeForce RTX 50 also 3 or 4.
+  The menu row writes this line.
 Sharpness = 0 .. 1 (DLSS sharpening, default 0).
 MipBiasOffset = -1.0: texture detail. NVIDIA and AMD recommend -1.0, Intel 0.
 GIFullRes = 1: the global illumination settings above (0 = the game's own).
@@ -167,6 +206,10 @@ ADVANCED SETTINGS (not in the file since BETA 6; add a line to change one,
 lines from an older KCDDLSS.ini keep working)
 NgxDll = : a file in Bin\Win64 to use as the upscaler instead of NVIDIA's
   driver, e.g. NgxDll = OptiScaler.dll. See OPTISCALER.txt.
+FrameGenerationType = Auto: DLSS on a GeForce RTX 40 or 50, else FSR 3.
+  FSR = always FSR 3. DLSS = try DLSS on Linux too (not tested).
+FrameGenerationModel = 0: 1 lets AMD's library choose its newest model, on a
+  Radeon RX 9000 the machine-learning one of FSR 4 (tested on Linux only).
 Prereq = 1: the start-up settings above (0 = you manage them yourself).
 BlackMs = 0: set to e.g. 2000 to black out the 3D view for that many ms on
   a mode switch (hides the resize and the eye-adaptation flash).
@@ -233,7 +276,8 @@ UNINSTALL
   (Steam Deck / Linux, with Steam closed). Uninstall-Windows.bat /
   Uninstall-Linux-SteamDeck.sh in the extracted archive do the same. They
   remove KCDDLSS.asi, KCDDLSS.ini, KCDDLSS.log and the licence texts,
-  remove nvngx_dlss.dll, version.dll and dinput8.dll only if they are the shipped files,
+  remove nvngx_dlss.dll, the frame generation files, version.dll and
+  dinput8.dll only if they are the shipped files,
   remove an old Mods\KCDDLSS of BETA 1/2 (and its mod_order.txt line), and rename
   KCDGrassFix.asi.off back to KCDGrassFix.asi. On Linux they
   also remove the launch option and the prefix setting (backups are kept).
@@ -250,36 +294,28 @@ GOOD TO KNOW
   that page is active, so no pak and no mod_order.txt entry. MenuRows = 0
   in KCDDLSS.ini turns that off. If you already use another ASI loader as
   version.dll, the installer leaves it alone and the mod loads through it.
-- Tested on Windows 11 (RTX 4070, DLSS and OptiScaler FSR/XeSS) and on
-  Linux with Proton (Bazzite, RX 9070 XT with OptiScaler FSR 4).
+- Tested on Windows 11 (RTX 4070: DLSS, OptiScaler FSR/XeSS, DLSS and FSR 3
+  frame generation at 2x) and on Linux with Proton (Bazzite, RX 9070 XT:
+  OptiScaler FSR 4, FSR 3 frame generation at 4K).
 - The log is plain text and contains no personal data beyond the game path.
 
 CHANGES
 @VERSION@
-- Fix: "Unsupported" on a GeForce system that also has an integrated GPU
-  (or another non-NVIDIA adapter): the mod judged by the first adapter the
-  game listed. It now decides on the adapter the game really draws with.
-- KCDDLSS.log starts with an "env:" block for bug reports and counts the
-  upscaled frames; Report-Windows.bat collects everything into one text.
-- The log falls back to %TEMP%\KCDDLSS.log when Bin\Win64 is read-only.
-BETA 3
-- No more Mods\KCDDLSS pak: the two menu rows are added to the Advanced
-  Graphics page in memory while the game loads it (works with other mods'
-  copies of that page; MenuRows = 0 in the ini turns it off). The
-  installer removes the BETA 1/2 pak; by hand, delete Mods\KCDDLSS.
-- The "Unsupported" choice is only shown when no upscaler exists.
-- A failing first frame is now repaired with the game's own alt-tab
-  routine (no window minimize/restore); the old kick stays as a second step.
-- Debug: a "kick" line in KCDDLSS.cmd runs that repair on demand.
-BETA 2
-- Fix: black screen at start (the game's stretch drew nothing) until an
-  alt-tab, seen when the profile's anti-aliasing was SMAA 1TX/2TX: the AA
-  mode is now forced to 0 before the first frame and kept there (the
-  profile load and the settings menu can no longer switch it live).
-- Fix: crash at the first upscaled frame with ReShade (dxgi.dll) installed.
-- The render size is derived from the desktop resolution from the first
-  frame (the game used to save the plugin's render size as the profile
-  resolution when the upscale never ran).
-- A crash is logged with the module and stack in KCDDLSS.log.
-BETA 1
-- First release.
+- New: frame generation, off by default, with its own row in Advanced
+  Graphics. DLSS Frame Generation on GeForce RTX 40 / 50, FSR 3 elsewhere.
+  3x and 4x on RTX 50 are not tested. See FRAME GENERATION.
+1.0.0
+- New: DLAA in the DLSS / Upscaling row (DLSS at native resolution).
+- Fix: with the December 2026 Steam overlay the mod did not start: the menu
+  row went back to Off after Apply and DLSS never ran.
+- Switching modes is safer: the mod waits for the graphics card before it
+  changes the render size.
+- Fix: a dark edge on one side of the character in the inventory (BETA 6).
+- Off is really off: DLSS no longer runs with the game's own "720p > 1080p"
+  resolution entries.
+BETA 6
+- Fix: the jagged outline around the character in the inventory.
+- Less blocky global illumination at DLSS render sizes (GIFullRes).
+- GOG and Epic: experimental support.
+- KCDDLSS.ini is down to six settings; an old ini keeps working.
+Older versions: https://github.com/qahtni/kcd1-dlss (CHANGELOG.md)

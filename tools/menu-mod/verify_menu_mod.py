@@ -24,11 +24,12 @@ ENTRY = "Libs/UI/UIActions/MM_AdvancedGraphics.xml"
 NBSP = " "
 ROWS = [  # button, cvar, uiText, choices, previous row, next row, reset value
     ("SW_DLSS", "r_DLSSMode", "DLSS / Upscaling",
-     [("0", "Off"), ("1", "Ultra Quality"), ("2", "Quality"), ("3", "Balanced"), ("4", "Performance"), ("5", "Ultra Perf"), ("6", "Unsupported")],
+     [("0", "Off"), ("7", "DLAA"), ("1", "Ultra Quality"), ("2", "Quality"), ("3", "Balanced"), ("4", "Performance"), ("5", "Ultra Perf"), ("6", "Unsupported")],
      "SW_AA", "SW_DLSSPRESET", "4"),
     ("SW_DLSSPRESET", "r_DLSSPreset", "DLSS Model",
      [("0", "Transformer"), ("1", "CNN"), ("2", "Unsupported")],
-     "SW_DLSS", "SW_OD", "0"),
+     "SW_DLSS", "SW_DLSSFG", "0"),
+    ("SW_DLSSFG", "r_DLSSFrameGen", "Frame Generation", [("0", "Off"), ("2", "2x"), ("3", "3x"), ("4", "4x")], "SW_DLSSPRESET", "SW_OD", "0"),
 ]
 
 
@@ -152,6 +153,11 @@ def main():
               "row order is ... %s, %s, %s ..." % (PREV, BUTTON, NEXT))
         btn = [i for i in mine if cls[i] == "UI:Functions:MainMenu:AddChoicesButton"]
         opt = [i for i in mine if cls[i] == "UI:Functions:MainMenu:AddChoiceOption"]
+        nxt = {nout: nin for nin, nout, pin, pout in edges if pin == "Call" and pout == "OnCall" and nin in opt}
+        if btn:                                     # list order = call order, not id order (DLAA is node 998)
+            opt, i = [], btn[0]
+            while i in nxt:
+                i = nxt[i]; opt.append(i)
         check(len(btn) == 1 and inp(btn[0], "uiText") == UITEXT, "button uiText is %r" % UITEXT)
         check([(inp(i, "choiceId"), inp(i, "uiText")) for i in opt] == CHOICES,
               "choices %s (node order = list order)" % ", ".join("%s %s" % c for c in CHOICES).replace(NBSP, "<nbsp>"))

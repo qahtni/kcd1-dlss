@@ -46,15 +46,17 @@ T1, T2 = os.environ.get('KCD_T1', 'DLSS 4'), os.environ.get('KCD_T2', 'Upscaler'
 SUB = os.environ.get('KCD_SUB', 'Super Resolution in the Options Menu')
 t1, t2 = text(T1, 200), text(T2, 200)
 sub, small = text(SUB, 66), text('Kingdom Come: Deliverance', 50)
-beta = text('BETA', 200)   # as big as the title, above it (user 2026-11-08)
+LABEL = os.environ.get('KCD_LABEL', '')   # e.g. BETA: as big as the title, above it
+beta = text(LABEL, 200) if LABEL else None
 gap_title, gap_rule, gap_small = 34, 30, 30
-block = beta.height + gap_title + t1.height + gap_title + t2.height + 2 * gap_rule + 3 + sub.height + gap_small + small.height
+above = beta.height + gap_title if beta else 0
+block = above + t1.height + gap_title + t2.height + 2 * gap_rule + 3 + sub.height + gap_small + small.height
 y0 = (H - block) // 2
 x = 100
-y = y0 + beta.height + gap_title
+y = y0 + above
 y2 = y + t1.height + gap_title
 rule_y = y2 + t2.height + gap_rule
-lines = [(beta, (225, 190, 120), y0), (t1, (240, 228, 200), y), (t2, (240, 228, 200), y2), (sub, (225, 210, 175), rule_y + 3 + gap_rule),
+lines = ([(beta, (225, 190, 120), y0)] if beta else []) + [(t1, (240, 228, 200), y), (t2, (240, 228, 200), y2), (sub, (225, 210, 175), rule_y + 3 + gap_rule),
          (small, (190, 180, 160), rule_y + 3 + gap_rule + sub.height + gap_small)]
 shadow = Image.new('L', (W, H), 0)
 for a, c, ly in lines:

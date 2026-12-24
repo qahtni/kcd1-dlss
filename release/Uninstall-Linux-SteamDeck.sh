@@ -4,7 +4,8 @@
 #   bash Uninstall-Linux-SteamDeck.sh [game folder] (in the extracted archive)
 # What it does (nothing else):
 #   1. Checks the game is closed.
-#   2. Deletes Bin/Win64/KCDDLSS.asi, KCDDLSS.ini, KCDDLSS.log and the nvngx_dlss.dll this mod installed;
+#   2. Deletes Bin/Win64/KCDDLSS.asi, KCDDLSS.ini, KCDDLSS.log and the nvngx_dlss.dll this mod installed,
+#      the frame generation files it installed and KCDDLSS-Licenses;
 #      renames KCDGrassFix.asi.off back to KCDGrassFix.asi (standalone 30 FPS Grass Fix).
 #   3. Deletes Bin/Win64/version.dll if it is the loader this mod installed and no other .asi
 #      plugin is left there (another plugin would still need it).
@@ -22,6 +23,7 @@ fi
 
 UAL_SHA=@UAL_SHA@   # the version.dll this mod installs
 DLSS_SHA=@DLSS_SHA@   # the nvngx_dlss.dll this mod installs
+FG_SHAS="@FG_SHAS@"   # the frame generation files this mod installs, name:sha256
 @OPTI@OPTI_SHA=@OPTI_SHA@   # the OptiScaler.dll this mod installs
 LINE='"version"="native,builtin"'
 die() { echo; echo "ERROR: $*"; echo "Nothing more was changed."; exit 1; }
@@ -102,6 +104,10 @@ if [ -e "$B/nvngx_dlss.dll" ]; then
   if [ "$(sha "$B/nvngx_dlss.dll")" = "$DLSS_SHA" ]; then rm -f "$B/nvngx_dlss.dll" "$B/NVIDIA-DLSS-LICENSE.txt" && echo "DLSS: Bin/Win64/nvngx_dlss.dll removed."
   else echo "DLSS: Bin/Win64/nvngx_dlss.dll is not the file this mod installs. Left alone."; fi
 fi
+for e in $FG_SHAS; do f=${e%%:*}; [ -e "$B/$f" ] || continue
+  if [ "$(sha "$B/$f")" = "${e#*:}" ]; then rm -f "$B/$f"; else echo "Frame generation: Bin/Win64/$f is not the file this mod installs. Left alone."; fi
+done
+rm -rf "$B/KCDDLSS-Licenses"; echo "Frame generation: its files removed from Bin/Win64."
 @OPTI@if [ -e "$B/OptiScaler.dll" ]; then
 @OPTI@  if [ "$(sha "$B/OptiScaler.dll")" = "$OPTI_SHA" ]; then
 @OPTI@    rm -rf "$B/OptiScaler.dll" "$B/OptiScaler.ini" "$B/OptiScaler.log" "$B/libxess.dll" "$B/libxess_dx11.dll" "$B/libxell.dll" \
