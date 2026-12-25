@@ -51,7 +51,9 @@ s_dcs() {   # a real D3D11 device (wined3d) on a virtual display
   mkdir -p $T/dcs; cp ../../work/mac/dxmt072/d3d11-crossover.dll $T/dcs/ 2>/dev/null
   # its own Wine folder: the other steps' Wine session runs without a display, and programs that join it get none either
   local p=/mnt/cache2/kcd-mac/wine-dcs; [ -d /mnt/cache2 ] || p=$PWD/$T/dcs/prefix; mkdir -p "$(dirname "$p")"   # 1.2 GB, made again when it is gone
-  ( cd $T/dcs && WINEPREFIX=$p WINEDLLOVERRIDES="mscoree,mshtml=" timeout 100 xvfb-run -a -s "-screen 0 640x480x24" wine ../dcs_test.exe )
+  ( cd $T/dcs && WINEPREFIX=$p WINEDLLOVERRIDES="mscoree,mshtml=" timeout 100 xvfb-run -a -s "-screen 0 640x480x24" wine ../dcs_test.exe ) > $T/dcs.out 2>&1
+  local r=$?; cat $T/dcs.out
+  [ $r = 0 ] || { [ $r = 137 ] && grep -q '^ok    dcs test: [0-9]* checks passed' $T/dcs.out && ! grep -q '^FAIL' $T/dcs.out; }   # Wine may be killed while it shuts down, after the result
 }
 s_hostmac() {
   local d=$T/host-macmode; mkdir -p $d; x86_64-w64-mingw32-gcc -O2 -o $d/host_test.exe test/host_test.c || return 1
@@ -70,10 +72,10 @@ par() {  # par NAME CMD...: like step, in the background; result line and exit c
   ( fails=0; step "$@" > $T/$1.line; exit $fails ) &
   pids="$pids $!"; names="$names $1"
 }
-step build s_build
 pids=""; names=""
-par table s_table
+par table s_table          # these two do not need the build
 par resolver s_resolver
+step build s_build
 par unit s_unit
 par host-rel s_host release
 par host-dbg s_host debug

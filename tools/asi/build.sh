@@ -18,11 +18,12 @@ CXXFLAGS="-std=c++17 -isystem sl -Os -Wall -Wextra -fno-builtin -fno-exceptions 
 x86_64-w64-mingw32-g++ $CXXFLAGS -c fgsl.cpp -o out/fgsl.o
 # release build (ships): diagnostics compiled out, the game console gets the bare minimum
 x86_64-w64-mingw32-windres version.rc -O coff -o out/version.res
-x86_64-w64-mingw32-gcc $CFLAGS -o out/KCDDLSS.asi kcd_dlss.c out/fgsl.o out/version.res -lkernel32 -ladvapi32 -luser32
-# debug build (for bug reports: blue-frame probe, NGX log, post-effect tracing in KCDDLSS.log)
 x86_64-w64-mingw32-windres -DKCDDLSS_DEBUG version.rc -O coff -o out/version-debug.res
-x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG $CFLAGS -o out/KCDDLSS-debug.asi kcd_dlss.c out/fgsl.o out/version-debug.res -lkernel32 -ladvapi32 -luser32
+x86_64-w64-mingw32-gcc $CFLAGS -o out/KCDDLSS.asi kcd_dlss.c out/fgsl.o out/version.res -lkernel32 -ladvapi32 -luser32 & p1=$!
+# debug build (for bug reports: blue-frame probe, NGX log, post-effect tracing in KCDDLSS.log)
+x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG $CFLAGS -o out/KCDDLSS-debug.asi kcd_dlss.c out/fgsl.o out/version-debug.res -lkernel32 -ladvapi32 -luser32 & p2=$!
 # Wine/Windows self-test of the embedded grass fix against a mapped WHGame.dll (see test_asi.c)
-x86_64-w64-mingw32-gcc -O1 -Wall -static -o out/test_asi.exe test_asi.c
+x86_64-w64-mingw32-gcc -O1 -Wall -static -o out/test_asi.exe test_asi.c & p3=$!
+wait $p1; wait $p2; wait $p3
 ls -l out/KCDDLSS.asi out/KCDDLSS-debug.asi; sha256sum out/KCDDLSS.asi out/KCDDLSS-debug.asi
 x86_64-w64-mingw32-objdump -p out/KCDDLSS.asi | grep -E "DLL Name|^\s+[0-9a-f]+\s+[0-9]+\s+\w+$" | head -60
