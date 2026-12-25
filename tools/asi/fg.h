@@ -452,6 +452,7 @@ static HRESULT fg_present(UINT sync, UINT flags)
     ID3D12GraphicsCommandList_CopyResource(l, g_fg.buf[idx], g_fg.bb.t12);
     fg_barrier(l, g_fg.bb.t12, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON); fg_barrier(l, g_fg.buf[idx], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
     g_fg.gen = 0;
+    if (!on) g_fg.fg_failed = 0;            /* off and on again tries again */
     if (g_fg.sl) {                          /* Streamline makes the frames inside Present; it only gets its input here, after the list has gone */
         if (on && g_fg.have && !g_fg.fg_failed) g_fg.gen = g_fg.reset ? 2 : 1; else { if (on && g_fg.on) g_fg.skipped++; g_fg.reset = 1; }
     } else if (on && g_fg.have && !g_fg.fg_failed && fg_ctx()) {
@@ -461,7 +462,6 @@ static HRESULT fg_present(UINT sync, UINT flags)
     } else {
         if (on && g_fg.on) g_fg.skipped++;
         if (!on && g_fg.fgctx) { fg_configure(0, g_fg.id); fg_idle(); fg_ctx_free(); fg_tex_free(&g_fg.hud); fg_tex_free(&g_fg.dep); fg_tex_free(&g_fg.mv); }   /* off in the menu: its memory goes too */
-        if (!on) g_fg.fg_failed = 0;        /* off and on again tries again */
         g_fg.reset = 1;                     /* the next generated frame starts afresh */
     }
     g_fg.have = 0;

@@ -38,7 +38,7 @@ static void boot(int mode, int noups, int w, int h, int aa)
 {
     n_cv = 0; cv_new("r_Width", 1280); cv_new("r_Height", 720); cv_new("r_NativeWidth", 0); cv_new("r_NativeHeight", 0); cv_new("r_Fullscreen", 1); cv_new("r_FullscreenNativeRes", 1);
     cv_new("r_AntialiasingMode", 2); cv_new("r_MotionVectors", 1); cv_new("r_MotionBlurGBufferVelocity", 1);
-    g_cfg.mode = mode; g_no_upscaler = noups; g_dl.disabled = 0; g_mode_ups = 0; g_mode_rw = g_mode_rh = 0; g_own_w = g_own_h = g_own_sure = 0; g_dl.frames = 0; g_bf_on = 1; g_true_nw = g_true_nh = 0; g_startup_done = 0;
+    g_cfg.mode = mode; g_no_upscaler = noups; g_dl.disabled = 0; g_mode_ups = 0; g_mode_rw = g_mode_rh = 0; g_own_w = g_own_h = g_own_sure = 0; g_dl.frames = g_dl_good = 0; g_bf_on = 1; g_true_nw = g_true_nh = 0; g_startup_done = 0;
     if (g_aa_vt && g_aa_vt != (void **)1) { g_aa_vt[7] = cv_seti; g_aa_vt[8] = cv_setf; g_aa_vt[9] = cv_sets; g_aa_vt[10] = cv_sets; }
     g_aa_vt = NULL; aa_pin_install("test");
     n_pr = 0; pput("res_x", w); pput("res_y", h); pput("res_fs", 1); pput("r_AntialiasingMode", aa);
@@ -72,7 +72,7 @@ static void test_sizes(void)
     /* DLSS fails in the middle of the game: the output size comes back */
     boot(0, 0, dw, dh, 2); g_dl.disabled = 1; mode_apply(0, "resize"); EQ(val("r_Width"), dw); my_SetSave(NULL, pr, NULL, NULL); EQ(pv("res_x"), dw);
     boot(0, 0, 1000, 600, 2); g_dl.disabled = 1; mode_apply(0, "resize"); EQ(val("r_Width"), 1000);   /* it never worked: the player's own size */
-    boot(0, 0, 1000, 600, 2); g_dl.frames = 5000; g_dl.disabled = 1; mode_apply(0, "resize"); EQ(val("r_Width"), dw);
+    boot(0, 0, 1000, 600, 2); g_dl.frames = 5000; g_dl_good = 1; g_dl.disabled = 1; mode_apply(0, "resize"); EQ(val("r_Width"), dw);
     /* DLAA: the output size, DLSS does the anti-aliasing */
     boot(MODE_DLAA, 0, dw - 100, dh - 80, 2); EQ(val("r_Width"), dw); EQ(val("r_AntialiasingMode"), 0);
     g_dl.feature = (void *)8; g_dl.quality = 5; g_dl_stale = 0; mode_apply(MODE_NATIVE, "menu"); EQ(g_dl_stale, 1); g_dl.feature = NULL; g_dl_stale = 0;   /* DLAA -> Off frees DLSS */

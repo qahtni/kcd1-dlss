@@ -1050,9 +1050,12 @@ static void ctx_save(ID3D11DeviceContext *c, CtxState *s)
     ID3D11DeviceContext_IAGetPrimitiveTopology(c, &s->topo);
     ID3D11DeviceContext_GetPredication(c, &s->pred, &s->pred_val);
 }
+static float g_sc_bias;          /* mip bias in effect this frame (0 = none) */
+static int g_dl_good;            /* DLSS has given at least one picture in this session */
 static void ctx_restore(ID3D11DeviceContext *c, CtxState *s)
 {
-    int i;
+    int i; float bias = g_sc_bias;
+    g_sc_bias = 0;   /* our own sampler hooks: put back exactly what was bound */
     /* unbind everything first so that no resource is bound as input and output at the same time while rebinding */
     { ID3D11UnorderedAccessView *nul[8] = { 0 }; ID3D11RenderTargetView *nrt[8] = { 0 };
       ID3D11DeviceContext_CSSetUnorderedAccessViews(c, 0, 8, nul, NULL); ID3D11DeviceContext_OMSetRenderTargets(c, 8, nrt, NULL); }
@@ -1082,6 +1085,7 @@ static void ctx_restore(ID3D11DeviceContext *c, CtxState *s)
     stage_release(&s->vs_st); stage_release(&s->hs_st); stage_release(&s->ds_st); stage_release(&s->gs_st); stage_release(&s->ps_st); stage_release(&s->cs_st);
     REL(s->cs); REL(s->ps); REL(s->vs); REL(s->gs); REL(s->hs); REL(s->ds); REL(s->ib);
     REL(s->bs); REL(s->dss); REL(s->rs); REL(s->il); REL(s->pred);
+    g_sc_bias = bias;
 }
 
 static float halton(unsigned int i, unsigned int b) { float f = 1.0f, r = 0.0f; while (i) { f /= (float)b; r += f * (float)(i % b); i /= b; } return r; }
@@ -1432,7 +1436,7 @@ static unsigned int g_fxh_n;
 static void fx_log_state(unsigned int back);
 #endif
 static int g_fx_wrapped; static unsigned int g_fx_wrap_calls;   /* post effects module, below */
-static void hook_ctx(ID3D11DeviceContext *ctx); static float mip_bias_now(void); static float g_sc_bias; static float g_css_last_bias; static int g_sc_n; static unsigned int g_sc_subst;   /* mip bias module, below */
+static void hook_ctx(ID3D11DeviceContext *ctx); static float mip_bias_now(void); static float g_css_last_bias; static int g_sc_n; static unsigned int g_sc_subst;   /* mip bias module, below */
 #if DBG   /* blue-frame probe: debug build only */
 #define PW 32
 #define PH 18
@@ -2389,7 +2393,7 @@ static void dlss_frame(BYTE *self)
             if (r == NGX_OK) probe_frame(dev, ctx, csrv, col_res, &cd);
             if (r == NGX_OK && g_dump_req) dump_frame(dev, ctx, col_res, &cd);
             if (DBG && r == NGX_OK) jt_frame(dev, ctx, self, col_res, &cd);
-            if (r == NGX_OK) { shown = sharpen(dev, ctx); fg_frame(ctx, shown, dsrv, rw, rh, nw, nh); }
+            if (r == NGX_OK) { g_dl_good = 1; shown = sharpen(dev, ctx); fg_frame(ctx, shown, dsrv, rw, rh, nw, nh); }
             ctx_restore(ctx, &st);
             if (r == NGX_OK) {
                 ID3D11DeviceContext_CopyResource(ctx, out_res, shown);
@@ -2449,6 +2453,7 @@ static float log2f_approx(float x)   /* x > 0; exponent from the bits + series o
 typedef void *(*PFN_GetCVar)(void *console, const char *name);
 typedef int (*PFN_GetIVal)(void *cvar);
 static void *g_cv_width, *g_cv_native, *g_cv_fsnative; static int g_cv_tried;
+static int str_to_int(const char *v);
 static int cvar_int(void *cv) { return cv ? ((PFN_GetIVal)VT(cv, 2))(cv) : 0; }
 static void cvars_lookup(void)
 {
@@ -2564,7 +2569,7 @@ static void exec_commands(char *p, const char *src)
             int before = cvar_int(cv), after;
             ((PFN_ForceSet)VT(cv, 10))(cv, val);
             after = cvar_int(cv);
-            if (after == before) {   /* did not stick (guard flags): try the console command path */
+            if (after == before && !(((PFN_GetIVal)VT(cv, 14))(cv) == 1 && before == str_to_int(val))) {   /* did not stick (guard flags): try the console command path */
                 i = 0; while (name[i] && i < 63) { cmd[i] = name[i]; i++; } cmd[i++] = ' '; { int j = 0; while (val[j] && j < 127) cmd[i++] = val[j++]; } cmd[i] = 0;
                 ((PFN_ExecStr)VT(console, 35))(console, cmd, 1, 0);
                 after = cvar_int(cv);
@@ -2646,7 +2651,7 @@ static void mode_apply(int mode, const char *src)
         void *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height"); int w = cw ? cvar_int(cw) : 0, h = ch ? cvar_int(ch) : 0;
         if (w >= 320 && h >= 200 && !g_own_w && ((UINT)w != nw || (UINT)h != nh)) { g_own_w = w; g_own_h = h; g_own_sure = 1; }
     }
-    if (!ups && g_own_w && (g_own_sure || g_no_upscaler || (g_dl.disabled && !g_dl.frames))) { rw = (UINT)g_own_w; rh = (UINT)g_own_h; g_own_w = g_own_h = g_own_sure = 0; how = "the player's own resolution"; }
+    if (!ups && g_own_w && (g_own_sure || g_no_upscaler || (g_dl.disabled && !g_dl_good))) { rw = (UINT)g_own_w; rh = (UINT)g_own_h; g_own_w = g_own_h = g_own_sure = 0; how = "the player's own resolution"; }
     else if (!ups && !g_mode_ups) {   /* up to 1.1.1 this wrote the desktop size at every start: a player without DLSS who had picked a lower resolution lost it */
         void *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height");
         rw = cw ? (UINT)cvar_int(cw) : 0; rh = ch ? (UINT)cvar_int(ch) : 0; keep = 1; how = "nothing to upscale: the player's resolution stays";
@@ -2835,6 +2840,7 @@ static void dlssmode_poll(void)
     g_dlssmode_last = v;
     if (g_no_upscaler || v == MENU_MODE_UNSUPPORTED) {   /* 0.7.4: no upscaler -> the row stays on "Unsupported"; with one, "Unsupported" is not a choice: snap back */
         LOG(log_s("menu: " CVAR_DLSSMODE " -> "); log_i(v); log_s(g_no_upscaler ? ": no upscaler on this system, the row goes back" : ": Unsupported is not selectable here, back to the current mode"));
+        if (g_no_upscaler && v == 0 && g_cfg.mode != MODE_NATIVE) { g_cfg.mode = MODE_NATIVE; ini_save_mode(MODE_NATIVE); }   /* the player knows: no notice at the next start */
         dlssmode_sync(g_cfg.mode); return;
     }
     if (v < 0 || v > MENU_LAST) { LOG(log_s("menu: " CVAR_DLSSMODE " "); log_i(v); log_s(" out of range (0..7), ignored")); return; }
@@ -2916,7 +2922,7 @@ static void aa_pin_install(const char *src)
     vt[7] = (void *)my_cvar_set_int; vt[8] = (void *)my_cvar_set_float; vt[9] = (void *)my_cvar_set_str; vt[10] = (void *)my_cvar_force;
     VirtualProtect(&vt[7], 4 * sizeof(void *), old, &tmp);
     g_aa_vt = vt;
-    was = cvar_int(g_cv_aa); g_aa_want = was; g_aa_free = g_cfg.mode == MODE_NATIVE && g_bf_on;   /* without the frame-start hook it could not be switched off safely later */
+    was = cvar_int(g_cv_aa); g_aa_want = was; g_aa_free = !g_orig_stretch || (g_cfg.mode == MODE_NATIVE && g_bf_on);   /* without the frame-start hook it could not be switched off safely later */
     if (was != 0 && !g_aa_free) aa_set(0);
     LOG(log_s("pin("); log_s(src); log_s("): r_AntialiasingMode was "); log_i(was); log_s(", now "); log_i(cvar_int(g_cv_aa));
         log_s("; Set/ForceSet of its cvar class hooked: the value stays 0 (no live AA switch at startup or on a settings Apply); renderer AA copy "); log_i(WH(A_AA_MODE) ? *(int *)WH(A_AA_MODE) : -1));
@@ -3047,7 +3053,7 @@ static void upscaler_decide(void)
     vendor = device_vendor(dev, desc, 64);
     ID3D11Device_Release(dev);
     if (!vendor || vendor == 0x1414) return;
-    no = !g_ngx.core || (vendor != 0x10de && !core_any_gpu());
+    no = !g_orig_stretch || !g_ngx.core || (vendor != 0x10de && !core_any_gpu());
     LOG(log_s("dlss: the renderer draws on vendor "); log_x(vendor); log_s(" \""); log_w(desc); log_s("\": upscaler "); log_s(no ? "not available" : "available");
         if (no != g_no_upscaler) log_s(g_no_upscaler ? " (another adapter without one was only enumerated)" : " (changed)"));
     g_no_upscaler = no;
@@ -3105,7 +3111,8 @@ static void watchdog_fast(void)
     } else if (g_true_nw && ow >= w && oh >= h && ow == g_true_nw && oh == g_true_nh) {
         kind = 4;                                                                                 /* 0.8.2: a "1280x720 > 1080p" entry: the output (r_NativeWidth) is unchanged */
     } else if (g_true_nw && (w != g_true_nw || h != g_true_nh) && w >= 640 && h >= 480 && w <= 16384 && h <= 16384) {
-        kind = 3; g_own_w = g_own_h = g_own_sure = 0; g_true_nw = w; g_true_nh = h;                                                   /* a real resolution change */
+        kind = 3; if ((int)w != g_own_w || (int)h != g_own_h) g_own_w = g_own_h = g_own_sure = 0;   /* the settings page writes the old size again at every Confirm */
+        g_true_nw = w; g_true_nh = h;                                                   /* a real resolution change */
         if (ow >= w && oh >= h && ow <= 16384 && oh <= 16384) { g_true_nw = ow; g_true_nh = oh; }   /* 0.8.2: the entry carries its own output size */
     } else kind = 4;                                                                             /* r_Width = output size again */
     if ((int)(now - win_t0) > 10000) { win_t0 = now; win_n = 0; }
@@ -3246,7 +3253,6 @@ static float mip_bias_now(void)
 #define SC_MAX 512
 static struct { ID3D11SamplerState *orig, *biased; float bias; } g_sc[SC_MAX];
 static int g_sc_n; static CRITICAL_SECTION g_sc_cs; static int g_sc_cs_init;
-static float g_sc_bias;          /* bias in effect this frame (0 = none) */
 static int g_rt_native;          /* the bound render target is native-sized (post-upscale / UI) */
 static int g_post_up;            /* DLAA: 1 from the upscale to the next frame start (everything is native-sized there, so the size says nothing) */
 static unsigned int g_sc_subst;  /* biased bind calls (diagnostic) */
@@ -3533,7 +3539,7 @@ static void hook_stretch(BYTE *self, BYTE draw)
 }
 static void stretch_frame(BYTE *self, BYTE draw)
 {
-    UINT rw, rh, nw, nh; int eq; static DWORD t_ne;
+    UINT rw, rh, nw, nh; int eq; static DWORD t_ne, t_eq; static int n_eq;
     g_df_state = 0;
     g_orig_stretch(self, draw);
     if (!draw) { g_sc_bias = 0; return; }
@@ -3543,6 +3549,13 @@ static void stretch_frame(BYTE *self, BYTE draw)
     eq = rw == nw && rh == nh;
     if (eq != (g_cfg.mode == MODE_DLAA)) {   /* sizes and mode do not match (yet) */
         upscale_off(self);
+        if (eq && g_startup_done && g_mode_ups && rw == g_mode_rw && rh == g_mode_rh && rw != g_mode_nw) {   /* the output followed the render size: a plain window */
+            DWORD now = GetTickCount();
+            if (!t_eq) { t_eq = now | 1; n_eq = 0; }
+            else if (++n_eq > 100 && (int)(now - t_eq) > 5000) {   /* give the window its size back and say so */
+                t_eq = 0; g_true_nw = g_mode_nw; g_true_nh = g_mode_nh; dl_stop("DLSS does not work in a window: choose fullscreen");
+            }
+        } else t_eq = 0;
         if (!eq && g_startup_done && g_mode_rw) {   /* DLAA computed for another output size than the game has: for over a second = not just the switch */
             DWORD now = GetTickCount();
             if (!t_ne) t_ne = now | 1;
@@ -3553,7 +3566,7 @@ static void stretch_frame(BYTE *self, BYTE draw)
         }
         return;
     }
-    t_ne = 0;
+    t_ne = t_eq = 0;
     dlss_frame(self);
     if (eq) { g_post_up = 1; if (g_cfg.invfix) dm_native(self); }
     else if (g_cfg.invfix) g_df_state = 1;
@@ -3928,6 +3941,7 @@ static void hook_whgame(BYTE *base)
     grass_patch(base);
     sharpen_patch(base);
     dlss_install(base);
+    if (!g_orig_stretch) { g_no_upscaler = 1; g_dl.why = "this version of the game is not supported"; }   /* no place to upscale: the game must keep its full size and its anti-aliasing */
     menu_xml_install(base);
     profile_res_install(base);
     dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
