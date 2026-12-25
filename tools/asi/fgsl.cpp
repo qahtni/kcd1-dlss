@@ -14,7 +14,7 @@
 #include "fgsl.h"
 
 static struct {
-    HMODULE dll; FgslLog log; int inited, device; unsigned err;
+    HMODULE dll; FgslLog log; int inited, device, reflex_on; unsigned err;
     PFun_slInit *Init; PFun_slShutdown *Shutdown; PFun_slIsFeatureSupported *IsFeatureSupported; PFun_slSetD3DDevice *SetD3DDevice; PFun_slUpgradeInterface *UpgradeInterface;
     PFun_slGetFeatureFunction *GetFeatureFunction; PFun_slGetNewFrameToken *GetNewFrameToken; PFun_slSetConstants *SetConstants; PFun_slSetTagForFrame *SetTagForFrame;
     PFun_slDLSSGGetState *GetState; PFun_slDLSSGSetOptions *SetOptions; PFun_slReflexSetOptions *ReflexSetOptions; PFun_slReflexSleep *ReflexSleep; PFun_slPCLSetMarker *SetMarker;
@@ -75,6 +75,7 @@ extern "C" const char *fgsl_device(void *d3d12_device)
     FEAT(sl::kFeatureReflex, slReflexSetOptions, ReflexSetOptions); FEAT(sl::kFeatureReflex, slReflexSleep, ReflexSleep); FEAT(sl::kFeaturePCL, slPCLSetMarker, SetMarker);
     ro.mode = sl::ReflexMode::eLowLatency;
     if (!ok(S.ReflexSetOptions(ro))) return "Reflex cannot be turned on";
+    S.reflex_on = 1;
     S.device = 1; S.on = 0; S.tagged = 0; S.w = 0; S.max = 0;
     next_frame();
     return NULL;
@@ -103,6 +104,10 @@ extern "C" void fgsl_before_present(const FgslIn *in, int extra, int keep, int o
 {
     static const float id[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
     if (!S.device) return;
+    if (S.reflex_on != keep) {   /* off in the menu: Reflex off as well, on again before the frame generation is (its sleep and markers go on: NVIDIA asks for that) */
+        sl::ReflexOptions ro; ro.mode = keep ? sl::ReflexMode::eLowLatency : sl::ReflexMode::eOff;
+        S.ReflexSetOptions(ro); S.reflex_on = keep;
+    }
     if (!S.tok) next_frame();
     if (!S.tok) { options(0, S.extra, keep, 0, w, h, S.rw, S.rh); return; }
     S.SetMarker(sl::PCLMarker::eRenderSubmitEnd, *S.tok);

@@ -60,7 +60,7 @@ static struct {
     ID3D12Device *d12; ID3D12CommandQueue *q; ID3D12CommandAllocator *alloc[FG_RING]; ID3D12GraphicsCommandList *list[FG_RING]; UINT64 slot_v[FG_RING];
     ID3D12Fence *f12; UINT64 v; HANDLE ev;
     IDXGISwapChain4 *sc; ID3D12Resource *buf[2]; ffxContext scctx, fgctx; UINT fg_w, fg_h; int fg_failed, tear;
-    DXGI_SWAP_CHAIN_DESC desc; BOOL fs; UINT w, h; HWND wnd; LONG cover_busy;
+    DXGI_SWAP_CHAIN_DESC desc; BOOL fs; UINT w, h; HWND wnd; LONG cover_busy; volatile int hold;   /* hold: frames without generation after a window change */
     FgTex bb, hud, dep, mv; ID3D11PixelShader *dps; int dps_failed;
     int have, reset, gen, on;              /* have: this frame has DLSS input; gen: make a frame at this Present; on: what the swap chain was last told */
     UINT rw, rh; float jx, jy, nearz, farz, fov, pos[3], up[3], right[3], fwd[3];
@@ -90,16 +90,21 @@ static struct FfxApiResource fg_res(ID3D12Resource *r, uint32_t fmt, UINT w, UIN
 }
 
 /* CPU waits until the D3D12 queue has finished everything so far (before textures or buffers are thrown away) */
-static void fg_wait_value(UINT64 v, DWORD ms)
+static int fg_wait_value(UINT64 v, DWORD ms)   /* 0: not finished in time. The loop also swallows the late signal of an earlier wait that ran out of time */
 {
-    if (!g_fg.f12 || ID3D12Fence_GetCompletedValue(g_fg.f12) >= v) return;
-    if (SUCCEEDED(ID3D12Fence_SetEventOnCompletion(g_fg.f12, v, g_fg.ev)) && WaitForSingleObject(g_fg.ev, ms) != WAIT_OBJECT_0) FG_LOG_ERR("GPU wait", 0);
+    DWORD t0 = GetTickCount(), dt;
+    while (g_fg.f12 && ID3D12Fence_GetCompletedValue(g_fg.f12) < v) {
+        dt = GetTickCount() - t0;
+        if (dt >= ms || FAILED(ID3D12Fence_SetEventOnCompletion(g_fg.f12, v, g_fg.ev))) { FG_LOG_ERR("GPU wait", 0); return 0; }
+        WaitForSingleObject(g_fg.ev, ms - dt);
+    }
+    return 1;
 }
 static void fg_idle(void)
 {
     if (!g_fg.q || !g_fg.f12) return;
     if (g_fg.ctx) ID3D11DeviceContext_Flush(g_fg.ctx);
-    if (SUCCEEDED(ID3D12CommandQueue_Signal(g_fg.q, g_fg.f12, ++g_fg.v))) fg_wait_value(g_fg.v, 2000);
+    if (SUCCEEDED(ID3D12CommandQueue_Signal(g_fg.q, g_fg.f12, ++g_fg.v))) fg_wait_value(g_fg.v, 10000);
 }
 
 static void fg_tex_free(FgTex *t) { REL(t->rtv); REL(t->t12); REL(t->t11); t->w = t->h = 0; }
@@ -375,10 +380,14 @@ static DWORD WINAPI fg_cover_thread(LPVOID p)
 {
     HWND w = (HWND)p; MONITORINFO mi; LONG_PTR st; RECT r;
     memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi;
-    if (IsWindow(w) && !IsIconic(w) && GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi)) {
+    if (g_fg.fs && IsWindow(w) && !IsIconic(w) && GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi)) {
         st = GetWindowLongPtrW(w, GWL_STYLE);
-        if (st & (WS_CAPTION | WS_THICKFRAME)) SetWindowLongPtrW(w, GWL_STYLE, (st & ~(LONG_PTR)(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_POPUP);
-        if (GetWindowRect(w, &r) && (r.left != mi.rcMonitor.left || r.top != mi.rcMonitor.top || r.right != mi.rcMonitor.right || r.bottom != mi.rcMonitor.bottom || (st & WS_CAPTION))) {
+        if (g_fg.fs && (st & (WS_CAPTION | WS_THICKFRAME))) SetWindowLongPtrW(w, GWL_STYLE, (st & ~(LONG_PTR)(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_POPUP);
+        if (g_fg.fs /* the player may have chosen windowed since */ && GetWindowRect(w, &r) && (r.left != mi.rcMonitor.left || r.top != mi.rcMonitor.top || r.right != mi.rcMonitor.right || r.bottom != mi.rcMonitor.bottom || (st & WS_CAPTION))) {
+            g_fg.hold = 30;
+            { int mw = mi.rcMonitor.right - mi.rcMonitor.left, mh = mi.rcMonitor.bottom - mi.rcMonitor.top, d = mh ? (int)(g_fg.w * (UINT)mh) - (int)(g_fg.h * (UINT)mw) : 0; static int said;
+              if (d < 0) d = -d;
+              if (g_fg.w && d > mw * mh / 50 && !said) { said = 1; LOGC(log_s("fg: the resolution "); log_u(g_fg.w); log_s("x"); log_u(g_fg.h); log_s(" has another shape than the screen and is stretched: choose the desktop resolution and let DLSS do the rest")); } }
             SetWindowPos(w, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             { static int n; if (n++ < 6) LOG(log_s("fg: fullscreen = borderless window "); log_i(mi.rcMonitor.right - mi.rcMonitor.left); log_s("x"); log_i(mi.rcMonitor.bottom - mi.rcMonitor.top); log_s(" (was "); log_i(r.right - r.left); log_s("x"); log_i(r.bottom - r.top); log_s(")")); }
         }
@@ -409,7 +418,7 @@ static UINT fg_sl_before(int on, UINT sync)
     }
     if (g_fg.on != gen) { g_fg.on = gen; LOG(log_s("fg: generation "); if (gen) { log_i(extra + 1); log_s("x"); } else log_s("off")); }
     fgsl_before_present(gen ? &g_fg.in : NULL, extra, on, g_fg.only, g_fg.w, g_fg.h);
-    return gen && sync && !fgsl_vsync() ? 0 : sync > 1 && gen ? 1 : sync;
+    return gen && sync && !fgsl_vsync() && !fgsl_status() ? 0 : sync > 1 && gen ? 1 : sync;
 }
 static void fg_sl_after(void)
 {
@@ -417,15 +426,23 @@ static void fg_sl_after(void)
     if (n > 1) g_fg.made += (unsigned)(n - 1);
     if (st != g_fg.told_status) { g_fg.told_status = st; if (st) { g_fg.errs++; LOGC(log_s("fg: DLSS frame generation reports a problem (status "); log_x(st); log_s(")")); } }
 }
+static HRESULT fg_lost(HRESULT hr)   /* what Present answers after a failure: AMD's always says OK, and the game would show a frozen picture for ever */
+{
+    static int said; HRESULT why = g_fg.d12 ? ID3D12Device_GetDeviceRemovedReason(g_fg.d12) : S_OK;
+    if (SUCCEEDED(why)) return hr;
+    if (!said) { said = 1; LOGC(log_s("fg: the graphics driver stopped (D3D12 device removed, reason "); log_x((ULONG_PTR)(DWORD)why); log_s("): the game is told")); }
+    return DXGI_ERROR_DEVICE_REMOVED;
+}
 static HRESULT fg_present(UINT sync, UINT flags)
 {
     int s = (int)(g_fg.presents % FG_RING); UINT idx; ID3D12GraphicsCommandList *l = g_fg.list[s]; ID3D12CommandList *cl[1]; HRESULT hr; LARGE_INTEGER t; int on = g_cfg.fg != 0;
     if (flags & DXGI_PRESENT_TEST) return IDXGISwapChain4_Present(g_fg.sc, sync, flags);
-    if (!g_fg.buf[0] && !fg_bufs()) return S_OK;
+    if (!g_fg.buf[0] && !fg_bufs()) return fg_lost(S_OK);
+    if (g_fg.hold > 0) { g_fg.hold--; g_fg.have = 0; g_fg.reset = 1; }   /* the window is changing: NVIDIA wants its frame generation off then */
     QueryPerformanceCounter(&t);
     if (g_fg.t_last.QuadPart && g_fg.freq.QuadPart) g_fg.ms = (float)(t.QuadPart - g_fg.t_last.QuadPart) * 1000.0f / (float)g_fg.freq.QuadPart;
     g_fg.t_last = t; if (!(g_fg.ms > 0.5f)) g_fg.ms = 0.5f; if (g_fg.ms > 200.0f) { g_fg.ms = 200.0f; g_fg.reset = 1; }
-    fg_wait_value(g_fg.slot_v[s], 2000);   /* this slot's last list has run */
+    if (!fg_wait_value(g_fg.slot_v[s], 2000)) { g_fg.have = 0; g_fg.reset = 1; return fg_lost(S_OK); }   /* this slot's last list has not run yet: leave its memory alone, skip this frame */
     ID3D11DeviceContext4_Signal(g_fg.ctx4, g_fg.f11, ++g_fg.v); ID3D11DeviceContext_Flush(g_fg.ctx);
     ID3D12CommandQueue_Wait(g_fg.q, g_fg.f12, g_fg.v);
     idx = IDXGISwapChain4_GetCurrentBackBufferIndex(g_fg.sc) & 1;
@@ -443,7 +460,8 @@ static HRESULT fg_present(UINT sync, UINT flags)
         g_fg.reset = 0;
     } else {
         if (on && g_fg.on) g_fg.skipped++;
-        if (!on && g_fg.on) fg_configure(0, g_fg.id);
+        if (!on && g_fg.fgctx) { fg_configure(0, g_fg.id); fg_idle(); fg_ctx_free(); fg_tex_free(&g_fg.hud); fg_tex_free(&g_fg.dep); fg_tex_free(&g_fg.mv); }   /* off in the menu: its memory goes too */
+        if (!on) g_fg.fg_failed = 0;        /* off and on again tries again */
         g_fg.reset = 1;                     /* the next generated frame starts afresh */
     }
     g_fg.have = 0;
@@ -455,6 +473,7 @@ static HRESULT fg_present(UINT sync, UINT flags)
     ID3D12CommandQueue_Signal(g_fg.q, g_fg.f12, ++g_fg.v); g_fg.slot_v[s] = g_fg.v;
     ID3D11DeviceContext4_Wait(g_fg.ctx4, g_fg.f11, g_fg.v);
     if (FAILED(hr)) FG_LOG_ERR("Present", hr);
+    hr = fg_lost(hr);
 #ifdef KCDDLSS_DEBUG
     if (g_fg.dump == 2 && --g_fgd.wait <= 0) { g_fg.dump = 0; fg_idle(); fg_dump_write(); }
 #endif
@@ -487,7 +506,7 @@ static HRESULT STDMETHODCALLTYPE fsc_GetBuffer(IDXGISwapChain *t, UINT i, REFIID
 static HRESULT STDMETHODCALLTYPE fsc_SetFullscreenState(IDXGISwapChain *t, BOOL fs, IDXGIOutput *o)
 {
     (void)t; (void)o;
-    if (fs != g_fg.fs) LOG(log_s("fg: the game asks for "); log_s(fs ? "fullscreen" : "windowed"));
+    if (fs != g_fg.fs) { g_fg.hold = 30; LOG(log_s("fg: the game asks for "); log_s(fs ? "fullscreen" : "windowed")); }
     g_fg.fs = fs; g_fg.desc.Windowed = !fs; if (fs) fg_cover();
     return S_OK;
 }
@@ -510,7 +529,7 @@ static HRESULT STDMETHODCALLTYPE fsc_ResizeBuffers(IDXGISwapChain *t, UINT n, UI
     if (!fg_tex(&g_fg.bb, w, h, DXGI_FORMAT_R8G8B8A8_UNORM) || !fg_bufs()) return E_FAIL;
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE fsc_ResizeTarget(IDXGISwapChain *t, const DXGI_MODE_DESC *m) { (void)t; if (g_fg.fs) { fg_cover(); return S_OK; } return IDXGISwapChain4_ResizeTarget(g_fg.sc, m); }
+static HRESULT STDMETHODCALLTYPE fsc_ResizeTarget(IDXGISwapChain *t, const DXGI_MODE_DESC *m) { (void)t; g_fg.hold = 30; if (g_fg.fs) { fg_cover(); return S_OK; } return IDXGISwapChain4_ResizeTarget(g_fg.sc, m); }
 static HRESULT STDMETHODCALLTYPE fsc_GetContainingOutput(IDXGISwapChain *t, IDXGIOutput **o) { (void)t; return IDXGISwapChain4_GetContainingOutput(g_fg.sc, o); }
 static HRESULT STDMETHODCALLTYPE fsc_GetFrameStatistics(IDXGISwapChain *t, DXGI_FRAME_STATISTICS *s) { (void)t; return IDXGISwapChain4_GetFrameStatistics(g_fg.sc, s); }
 static HRESULT STDMETHODCALLTYPE fsc_GetLastPresentCount(IDXGISwapChain *t, UINT *n) { (void)t; if (!n) return E_POINTER; *n = g_fg.presents; return S_OK; }

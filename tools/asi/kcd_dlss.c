@@ -1826,6 +1826,7 @@ static ID3D11Resource *sharpen(ID3D11Device *dev, ID3D11DeviceContext *ctx)
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_sh.cb, 0, NULL, k, 0, 0);
     vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)g_dl.nw; vp.Height = (float)g_dl.nh; vp.MinDepth = 0; vp.MaxDepth = 1;
     rt[0] = g_dl.shprtv; sr[0] = g_dl.outsrv; cb[0] = g_sh.cb;
+    { static ID3D11UnorderedAccessView *const none[8]; ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 8, none, NULL); }   /* an upscaler may leave its output bound there: it could not be read then */
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, rt, NULL);
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
     ID3D11DeviceContext_RSSetState(ctx, NULL);
@@ -2611,7 +2612,8 @@ static int desk_size(int *w, int *h, int sure)
     *w = (int)dm.dmPelsWidth; *h = (int)dm.dmPelsHeight; return 1;
 }
 static int g_mode_ups;           /* the plugin set the render size for DLSS or DLAA (1), or the size is the player's own (0) */
-static int g_own_w, g_own_h;     /* the saved resolution my_SetLoad replaced with the desktop size */
+static int g_own_w, g_own_h;     /* the player's own resolution: what my_SetLoad replaced with the desktop size, */
+static int g_own_sure;            /* or (1) what the game really ran with before DLSS was switched on */
 /* Mode = Auto, the setting of a new install: DLSS Performance looks fine at 4K and poor at 1080p, so the output size decides */
 static int auto_pick(int w, int h) { double px = (double)w * h; return px > 20e6 ? 3 : px > 7e6 ? 0 : 2; }   /* 8K Ultra Performance, 4K Performance, below Quality */
 static int auto_mode(void)
@@ -2640,7 +2642,11 @@ static void mode_apply(int mode, const char *src)
     }
     if (nw < 640 || nh < 480 || nw > 16384 || nh > 16384) { nw = (UINT)GetSystemMetrics(SM_CXSCREEN); nh = (UINT)GetSystemMetrics(SM_CYSCREEN); }
     ups = mode != MODE_NATIVE && !g_dl.disabled && !g_no_upscaler;
-    if (!ups && g_no_upscaler && g_own_w) { rw = (UINT)g_own_w; rh = (UINT)g_own_h; g_own_w = g_own_h = 0; how = "no upscaler running: the player's resolution"; }
+    if (ups && !g_mode_ups && g_startup_done) {
+        void *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height"); int w = cw ? cvar_int(cw) : 0, h = ch ? cvar_int(ch) : 0;
+        if (w >= 320 && h >= 200 && !g_own_w && ((UINT)w != nw || (UINT)h != nh)) { g_own_w = w; g_own_h = h; g_own_sure = 1; }
+    }
+    if (!ups && g_own_w && (g_own_sure || g_no_upscaler || (g_dl.disabled && !g_dl.frames))) { rw = (UINT)g_own_w; rh = (UINT)g_own_h; g_own_w = g_own_h = g_own_sure = 0; how = "the player's own resolution"; }
     else if (!ups && !g_mode_ups) {   /* up to 1.1.1 this wrote the desktop size at every start: a player without DLSS who had picked a lower resolution lost it */
         void *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height");
         rw = cw ? (UINT)cvar_int(cw) : 0; rh = ch ? (UINT)cvar_int(ch) : 0; keep = 1; how = "nothing to upscale: the player's resolution stays";
@@ -2910,7 +2916,7 @@ static void aa_pin_install(const char *src)
     vt[7] = (void *)my_cvar_set_int; vt[8] = (void *)my_cvar_set_float; vt[9] = (void *)my_cvar_set_str; vt[10] = (void *)my_cvar_force;
     VirtualProtect(&vt[7], 4 * sizeof(void *), old, &tmp);
     g_aa_vt = vt;
-    was = cvar_int(g_cv_aa); g_aa_want = was; g_aa_free = g_cfg.mode == MODE_NATIVE;
+    was = cvar_int(g_cv_aa); g_aa_want = was; g_aa_free = g_cfg.mode == MODE_NATIVE && g_bf_on;   /* without the frame-start hook it could not be switched off safely later */
     if (was != 0 && !g_aa_free) aa_set(0);
     LOG(log_s("pin("); log_s(src); log_s("): r_AntialiasingMode was "); log_i(was); log_s(", now "); log_i(cvar_int(g_cv_aa));
         log_s("; Set/ForceSet of its cvar class hooked: the value stays 0 (no live AA switch at startup or on a settings Apply); renderer AA copy "); log_i(WH(A_AA_MODE) ? *(int *)WH(A_AA_MODE) : -1));
@@ -3099,7 +3105,7 @@ static void watchdog_fast(void)
     } else if (g_true_nw && ow >= w && oh >= h && ow == g_true_nw && oh == g_true_nh) {
         kind = 4;                                                                                 /* 0.8.2: a "1280x720 > 1080p" entry: the output (r_NativeWidth) is unchanged */
     } else if (g_true_nw && (w != g_true_nw || h != g_true_nh) && w >= 640 && h >= 480 && w <= 16384 && h <= 16384) {
-        kind = 3; g_true_nw = w; g_true_nh = h;                                                   /* a real resolution change */
+        kind = 3; g_own_w = g_own_h = g_own_sure = 0; g_true_nw = w; g_true_nh = h;                                                   /* a real resolution change */
         if (ow >= w && oh >= h && ow <= 16384 && oh <= 16384) { g_true_nw = ow; g_true_nh = oh; }   /* 0.8.2: the entry carries its own output size */
     } else kind = 4;                                                                             /* r_Width = output size again */
     if ((int)(now - win_t0) > 10000) { win_t0 = now; win_n = 0; }
@@ -3180,13 +3186,14 @@ static void frame_tick(void)
     now = GetTickCount();
     if (!t0) { t0 = now; return; }
     res_probe("tick", 0);
+    if (!g_bf_on && g_reapply) { g_reapply = 0; mode_apply(g_cfg.mode, "resize"); }   /* else hook_beginframe does it */
     if (g_wh_base) watchdog_fast();
     if ((int)(now - last) < 500) return;
     last = now;
     if (!g_wh_base) return;
     if (!g_aa_vt) aa_pin_install("tick");
     if (!g_startup_done && (int)(now - t0) >= (g_tick_ctx ? 6000 : 20000)) cvars_exec_once();   /* the context names the adapter the renderer draws on */
-    if (g_startup_done && g_flipped && !g_kicked && g_dl.errs >= 3 && g_dl.frames == 0 && (int)(now - g_flip_time) > 1500) {
+    if (g_startup_done && g_flipped && !g_kicked && g_dl.errs >= 3 && g_dl.frames == 0 && (int)(now - g_flip_time) > 1500 && (int)(now - g_flip_time) < 15000)   /* only for the switch at the start, not when DLSS is turned on later */ {
         g_wnd = NULL; EnumWindows(find_wnd_cb, (LPARAM)GetCurrentProcessId());
         if (g_wnd) {
             HANDLE th; g_kicked = 1; g_kick_time = now;
@@ -3408,7 +3415,7 @@ static void hook_ctx(ID3D11DeviceContext *ctx)
 static void upscale_off(BYTE *self)
 {
     g_sc_bias = 0;
-    if (g_dl.jx != 0 || g_dl.jy != 0 || !WH(A_AA_MODE) || *(int *)WH(A_AA_MODE) == 0) { *(float *)(self + R_JITTER_X) = 0; *(float *)(self + R_JITTER_Y) = 0; }   /* else it is the jitter of the game's own temporal AA */
+    if (g_dl.jx != 0 || g_dl.jy != 0 || !WH(A_AA_MODE) || *(int *)WH(A_AA_MODE) != 3) { *(float *)(self + R_JITTER_X) = 0; *(float *)(self + R_JITTER_Y) = 0; }   /* 3 = SMAA 2TX, the only mode of the game that jitters */
     g_dl.jx = g_dl.jy = 0;
 }
 /* ---- status line (1.2.0) ----
@@ -3520,6 +3527,7 @@ static void info_draw(BYTE *self)
 static void stretch_frame(BYTE *self, BYTE draw);
 static void hook_stretch(BYTE *self, BYTE draw)
 {
+    g_renderer = self;
     stretch_frame(self, draw);
     if (draw && self == WH(A_RENDERER)) info_draw(self);
 }
@@ -3879,7 +3887,7 @@ static void *my_SetLoad(void *self, void *profile, void *r8, void *r9)
         if (logged < 4) { LOG(log_s("profile: load: saved resolution "); log_i(w); log_s("x"); log_i(h); log_s(", fullscreen "); log_i(fs)); }
         /* fullscreen (res_fs 1) with r_FullscreenNativeRes (our prerequisite) and borderless (res_fs 2): the output is always the desktop mode, so a smaller saved size is an old render size */
         if ((fs == 1 || fs == 2) && w > 0 && h > 0 && desk_size(&dw, &dh, 1) && (w < dw || h < dh)) {
-            g_own_w = w; g_own_h = h;   /* in case DLSS turns out not to run */
+            g_own_w = w; g_own_h = h; g_own_sure = 0;   /* in case DLSS turns out not to run */
             seti(profile, "res_x", &dw); seti(profile, "res_y", &dh); seti(profile, "nat_res_x", &zero); seti(profile, "nat_res_y", &zero);
             if (logged < 4) LOG(log_s("profile: load: that is a render size an older version left: using the desktop size "); log_i(dw); log_s("x"); log_i(dh));
         }
