@@ -1137,12 +1137,15 @@ static void dl_release_feature(void)
 /* render preset hints (one per PerfQuality value, index = NGX PerfQuality: Perf, Balanced, Quality, UltraPerf, UltraQuality, DLAA) */
 static const char *PRESET_PARAMS[6] = { "DLSS.Hint.Render.Preset.Performance", "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Quality",
                                         "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality", "DLSS.Hint.Render.Preset.DLAA" };
+/* GeForce RTX 20 and 30 have no FP8 units: models M and L cost them so much that Performance can end up slower than no DLSS at all
+ * (press tests of DLSS 4.5, January 2026). NVIDIA made M and L for RTX 40 and newer. The older cards get K in every mode. */
+static int rtx_old(void) { return g_rtx >= 2000 && g_rtx < 4000; }
 static unsigned int preset_value(int quality)   /* NVSDK_NGX_DLSS_Hint_Render_Preset value: A = 1 ... E 5, F 6, J 10, K 11, L 12, M 13; 0 = DLL default */
 {
     static const unsigned int tf[6] = { 13, 11, 11, 12, 11, 11 };   /* M, K, K, L, K, K */
     static const unsigned int cnn[6] = { 5, 5, 5, 6, 6, 6 };          /* E, E, E, F, F, F */
     if (quality < 0 || quality > 5) quality = 0;
-    if (g_cfg.preset == 0) return tf[quality];
+    if (g_cfg.preset == 0) return rtx_old() ? 11 : tf[quality];
     if (g_cfg.preset == 1) return cnn[quality];
     if (g_cfg.preset == 3) return (unsigned int)g_cfg.preset_val;
     return 0;
@@ -1152,7 +1155,7 @@ static void preset_apply(NGX_Parameter *p)
     int i; unsigned int v = preset_value(g_dl.quality); char letter[2]; static const char *kind[4] = { "Transformer", "CNN", "Default", "letter" };
     for (i = 0; i < 6; i++) p_set_u(p, PRESET_PARAMS[i], preset_value(i));
     letter[0] = v ? (char)('A' + v - 1) : '-'; letter[1] = 0;
-    LOG(log_s("dlss: render preset "); log_s(kind[g_cfg.preset & 3]); log_s(": this mode gets preset "); log_s(v ? letter : "DLL default"); log_s(" (value "); log_u(v); log_s(")"));
+    LOG(log_s("dlss: render preset "); log_s(kind[g_cfg.preset & 3]); log_s(": this mode gets preset "); log_s(v ? letter : "DLL default"); log_s(" (value "); log_u(v); log_s(g_cfg.preset == 0 && rtx_old() ? "), K in every mode on RTX 20 / 30" : ")"));
 }
 /* 1.0.0: the crash on switching modes (CreateFeature 0xbad00002 / 0xbad0000d, "CreateTexture2DResource failed", DXGI_ERROR_DEVICE_REMOVED;
  * reproduced on the PC 2026-12-23 after 11 and 36 quick switches). NGX reads the game's colour and depth textures through driver view

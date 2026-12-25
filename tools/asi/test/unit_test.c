@@ -42,6 +42,10 @@ void unit_entry(void)
     T(fg_parse("3") == 3); T(fg_parse("4x") == 4); T(fg_parse("6") == 6); T(fg_parse("99") == 6); T(fg_parse("-3") == 0); T(fg_parse("") == 0); T(fg_parse("nonsense") == 0);
     rtx_note(L"AMD Radeon RX 9070 XT"); T(g_rtx == 0); rtx_note(L"NVIDIA GeForce GTX 1070"); T(g_rtx == 0); rtx_note(L"NVIDIA GeForce RTX 4070"); T(g_rtx == 4070);
     rtx_note(L"NVIDIA GeForce RTX 3050 Laptop GPU"); T(g_rtx == 4070); rtx_note(L"NVIDIA GeForce RTX 5070 Ti Laptop GPU"); T(g_rtx == 5070); g_rtx = 0;
+    /* model of each mode: M and L only where the card is made for them */
+    g_cfg.preset = 0; g_rtx = 4070; T(preset_value(0) == 13); T(preset_value(3) == 12); T(preset_value(2) == 11); g_rtx = 0; T(preset_value(0) == 13);
+    g_rtx = 3080; for (i = 0; i < 6; i++) T(preset_value(i) == 11);
+    g_rtx = 2060; T(preset_value(0) == 11); g_cfg.preset = 1; T(preset_value(0) == 5); g_cfg.preset = 3; g_cfg.preset_val = 13; T(preset_value(0) == 13); g_cfg.preset = 0; g_rtx = 0;
     /* masked compare used by the byte-patch guards */
     T(same_m(a, a, m2, 4)); T(!same_m(a, b, m2, 4)); T(same_m(a, b, m, 4));
     /* ini: defaults, then a file in the current directory */
