@@ -149,7 +149,10 @@ static void test_samplers(void)   /* the mip bias: pixel stage, scene target wit
 }
 static void test_table(void)   /* after test_samplers: the context is hooked */
 {
-    static void *plain[160]; void **ours = *(void ***)C, **theirs; BYTE *code = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); ID3D11SamplerState *a = NULL, *s = NULL; D3D11_SAMPLER_DESC d; int i, n = g_ctxh_n; static void *tab[160]; void *p;
+    static void *plain[160]; void **ours = *(void ***)C, **theirs; BYTE *code = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); ID3D11SamplerState *a = NULL, *s = NULL; D3D11_SAMPLER_DESC d; int i, n = g_ctxh_n; static void *tab[160]; void *p; ID3D11Device *D2 = NULL; ID3D11DeviceContext *C2 = NULL;
+    { typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);   /* the game makes more devices in between */
+      PFN_Create create = (PFN_Create)(void *)GetProcAddress(GetModuleHandleW(L"d3d11.dll"), "D3D11CreateDevice"); T(SUCCEEDED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D2, NULL, &C2)));
+      if (C2) { static void *other[160]; void **was = *(void ***)C2; for (i = 0; i < 115; i++) other[i] = was[i]; other[10] = (void *)g_ctxh[0].ss[0]; *(void ***)C2 = other; hook_ctx(C2); T(other[10] == (void *)my_PSSetSamplers); n = g_ctxh_n; *(void ***)C2 = was; } }
     memset(&d, 0, sizeof d); d.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; d.AddressU = d.AddressV = d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; d.MaxLOD = 1000; d.MaxAnisotropy = 1; d.ComparisonFunc = D3D11_COMPARISON_NEVER; ID3D11Device_CreateSamplerState(D, &d, &a);
     for (i = 0; i < 115; i++) { p = &ours[i]; code[i * 16] = 0x48; code[i * 16 + 1] = 0xb8; memcpy(code + i * 16 + 2, &p, 8); code[i * 16 + 10] = 0xff; code[i * 16 + 11] = 0x20; tab[i] = code + i * 16; plain[i] = ours[i]; }   /* mov rax, &ours[i]; jmp [rax] */
     theirs = tab; *(void ***)C = theirs; hook_ctx(C);
@@ -160,7 +163,7 @@ static void test_table(void)   /* after test_samplers: the context is hooked */
     *(void ***)C = ours; hook_ctx(C); T(g_ctxh_n == n);
     for (i = 0; i < 6; i++) { static const int ix[6] = { 10, 26, 32, 61, 65, 70 }; plain[ix[i]] = (void *)g_ctxh[0].ss[i]; } plain[33] = (void *)g_ctxh[0].omrt; plain[34] = (void *)g_ctxh[0].omrtuav; plain[36] = (void *)g_ctxh[0].omds;
     *(void ***)C = plain; hook_ctx(C); T(plain[33] == (void *)my_OMSetRT && g_ctxh_n == n + 1 && g_reach == NULL);          /* one that goes past us: hooked as before */
-    ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); *(void ***)C = ours; ID3D11DeviceContext_ClearState(C); REL(a);
+    ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); *(void ***)C = ours; ID3D11DeviceContext_ClearState(C); REL(a); REL(C2); REL(D2);
 }
 void gpu_entry(void)
 {

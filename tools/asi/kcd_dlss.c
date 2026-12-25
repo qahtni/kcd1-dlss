@@ -1106,6 +1106,7 @@ static void dl_fail(const char *what)   /* log the first few problems only */
 
 /* DLSS cannot go on: the game must not stay at the small render size with its own blurry stretch, so the next frame start
  * applies the mode again, which now means the native size (mode_apply). A new pick in the menu tries DLSS again. */
+static int g_up_in;   /* inside dlss_frame */
 static int g_bf_on, g_bf_in, g_reapply, g_dl_stale;   /* 1.0.0: RT_BeginFrame hook state (hook_beginframe); g_bf_on = the per-frame work runs there, not in OMSetRenderTargets */
 static void dl_stop(const char *why)
 {
@@ -2427,7 +2428,7 @@ static void dlss_frame(BYTE *self)
     ID3D11ShaderResourceView_GetDevice(dsrv, &dev);
     if (!dev) { REL(dsrv); dl_fail("no device from the depth view"); return; }
     ID3D11Device_GetImmediateContext(dev, &ctx);
-    hook_ctx(ctx);
+    g_up_in = 1; hook_ctx(ctx);
     g_sc_bias = mip_bias_now();
     if (g_sc_bias != g_css_last_bias) { g_css_last_bias = g_sc_bias; LOG(log_s("mip bias now "); log_i((int)(g_sc_bias * 1000)); log_s(" milli = log2(render/native) + offset "); log_i((int)(g_cfg.mipoff * 1000)); log_s(" milli; sampler cache "); log_i(g_sc_n); log_s(" entries, "); log_u(g_sc_subst); log_s(" biased binds so far")); }
     ID3D11DeviceContext_OMGetRenderTargets(ctx, 1, &rtv, NULL);
@@ -2438,8 +2439,9 @@ static void dlss_frame(BYTE *self)
     if (rtv) ID3D11RenderTargetView_GetResource(rtv, &out_res);
     if (dlaa) {
         ID3D11Resource *bb = back_buffer(self); static int said;
+        if (bb) bb = bound_as(dev, ctx, bb);
         if (bb && bb != out_res && said < 3) { said++; LOG(log_s("dlaa: the bound target is not the back buffer, using the back buffer")); }
-        if (bb) { REL(out_res); out_res = bound_as(dev, ctx, bb); }
+        if (bb) { REL(out_res); out_res = bb; }
         REL(csrv);
         if (out_res && dlaa_input(dev, ctx, out_res)) { csrv = g_dl.colsrv; ID3D11ShaderResourceView_AddRef(csrv); }
     }
@@ -2554,6 +2556,7 @@ static void dlss_frame(BYTE *self)
             g_dl.jx = sx; g_dl.jy = sy;
         }
     }
+    hook_ctx(ctx); g_up_in = 0;   /* KCDHDR's passes swap the context's state object, and the runtime then writes its own functions back: what follows (UI, inventory) needs ours */
     REL(out_res); REL(col_res); REL(dep_res); REL(rtv); REL(csrv); REL(dsrv); REL(ctx); REL(dev);
 }
 
@@ -3567,7 +3570,7 @@ static void hook_vt(ID3D11DeviceContext *ctx, void **vt)
     if (rehook) {
         if (++logs[slot] <= 3) LOG(log_s("sampler cache: context vtable "); log_x((ULONG_PTR)vt); log_s(" lost our hooks: OMSetRenderTargets now "); log_mod((ULONG_PTR)vt[33]); log_s(", PSSetSamplers "); log_mod((ULONG_PTR)vt[10]); log_s(" (re-hook "); log_i(logs[slot]); log_s(")"));
         else if (logs[slot] == 100 || logs[slot] == 10000) LOG(log_s("sampler cache: context vtable "); log_x((ULONG_PTR)vt); log_s(" re-hooked "); log_i(logs[slot]); log_s(" times so far"));
-        if (!g_bf_in) {   /* outside the frame start: at most 10 times per 10 s per vtable */
+        if (!g_bf_in && !g_up_in) {   /* outside the frame start and the upscale: at most 10 times per 10 s per vtable */
             DWORD now = GetTickCount();
             if ((int)(now - win_t0[slot]) > 10000) { win_t0[slot] = now; rehooks[slot] = 0; }
             if (++rehooks[slot] > 10) { if (!limited[slot]) { limited[slot] = 1; LOG(log_s("sampler cache: context vtable "); log_x((ULONG_PTR)vt); log_s(" is rewritten all the time: re-hooked once a frame")); } return; }
@@ -3601,21 +3604,24 @@ static void hook_vt(ID3D11DeviceContext *ctx, void **vt)
  * in; when it comes out in our function, we are behind that table already and go on looking after the old one. */
 static void hook_ctx(ID3D11DeviceContext *ctx)
 {
-    static ID3D11DeviceContext *own; static void **own_vt, **asked; void **vt;
+    static struct { ID3D11DeviceContext *c; void **vt; } seen[CTXH_MAX]; static int seen_n;   /* the game makes several devices: which table each context had */
+    void **vt, **under = NULL; int i, k;
     if (!ctx || !(vt = *(void ***)ctx)) return;
-    if (ctx != own) { own = ctx; own_vt = vt; asked = NULL; }
-    if (vt != own_vt) {
-        if (vt != asked) {
-            asked = vt; hook_vt(ctx, own_vt);   /* all nine have to be in place for the question */
-            g_reach = ctx; ID3D11DeviceContext_PSSetSamplers(ctx, 0, 0, NULL);
-            if (!g_reach) { g_vt_under = own_vt; g_vt_over = vt; }
-            LOG(log_s("sampler cache: the context got another table "); log_x((ULONG_PTR)vt); log_s(", OMSetRenderTargets there: "); log_mod((ULONG_PTR)vt[33]); log_s(g_reach ? ": it does not lead to our functions, hooked as well" : ": it leads to our functions, left alone"));
-            g_reach = NULL;
-        }
-        if (vt == g_vt_over) vt = own_vt;
+    for (i = 0; i < g_ctxh_n; i++) if (g_ctxh[i].vt == vt) break;
+    if (i == g_ctxh_n && i && vt != g_vt_over) {
+        for (k = 0; k < seen_n; k++) if (seen[k].c == ctx) under = seen[k].vt;
+        if (under && readable((const BYTE *)&under[10], 61 * sizeof(void *))) hook_vt(ctx, under);   /* the sampler entry has to be in place for the question */
+        g_reach = ctx; ID3D11DeviceContext_PSSetSamplers(ctx, 0, 0, NULL);
+        if (!g_reach) { g_vt_under = under ? under : g_ctxh[g_ctxh_n - 1].vt; g_vt_over = vt; LOG(log_s("sampler cache: the context got another table "); log_x((ULONG_PTR)vt); log_s(" ("); log_mod((ULONG_PTR)vt[33]); log_s(") that leads to our functions: left alone")); }
+        g_reach = NULL;
     }
+    if (vt == g_vt_over) { hook_vt(ctx, g_vt_under); return; }
     hook_vt(ctx, vt);
-    if (vt == own_vt && *(void ***)ctx != g_vt_over) own_vt = *(void ***)ctx;   /* Mac: a copy may be in place now */
+    vt = *(void ***)ctx;   /* Mac: a copy may be in place now */
+    for (k = 0; k < seen_n; k++) if (seen[k].c == ctx) break;
+    if (k == CTXH_MAX) return;
+    if (k == seen_n) seen_n++;
+    seen[k].c = ctx; seen[k].vt = vt;
 }
 
 #include "mac_dcs.h"   /* a function DXMT before 0.81 lacks and the Steam overlay needs */
