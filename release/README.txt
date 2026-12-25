@@ -158,11 +158,13 @@ version.dll (Ultimate ASI Loader 10.0.2 by ThirteenAG, MIT; it loads the mod),
 The licences are beside the files. The scripts are plain text.
 @STD@AMD or Intel card with this download: OPTISCALER.txt.
 @OPTI@About OptiScaler, FSR 4 and XeSS: OPTISCALER.txt.
-Tested on Windows 11 (RTX 4070), Bazzite Linux (RX 9070 XT) and a MacBook Air M5
-(macOS 27.2, CrossOver 26.3). Not tested on a real Steam Deck.
+Tested on Windows 11 (RTX 4070), Bazzite Linux (RX 9070 XT), a Steam Deck and a
+MacBook Air M5 (macOS 27.2, CrossOver 26.3).
 
 CHANGES
 @VERSION@
+- The finished version. Same mod as 1.2.1.
+1.2.1
 - Fixed: changing the mode in the pause menu turned the picture white until the
   game went on.
 1.2.0

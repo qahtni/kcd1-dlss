@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0 (2026-12-26)
+
+The finished version. The mod does the same as 1.2.1; only the version number and the texts changed.
+
 ## 1.2.1 (2026-12-26)
 
 - Fix: changing the DLSS mode in the pause menu made the picture white until the game went on. A new render size starts with an empty exposure texture, and the game does not move its exposure while it is paused. For a few frames after a size change the plugin now lets the game take the new exposure at once, as after a camera cut.
