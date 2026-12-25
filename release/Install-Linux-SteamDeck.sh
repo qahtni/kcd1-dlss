@@ -24,7 +24,7 @@
 #      setting, kept by Steam even if the prefix is reset). Steam has to be closed for this: it
 #      rewrites its settings file when it exits. If Steam is running, the installer asks you to close
 #      it, or tells you what to type into the launch options yourself. Backup kept.
-#   5. Copies the uninstaller to the game folder as KCDDLSS-Uninstall.sh.
+#   5. Copies the uninstaller and the README to the game folder (KCDDLSS-*).
 # No game file is changed. The mod sets the game up itself at every start (no user.cfg edits).
 @STD@# NVIDIA: DLSS runs through Proton's NVAPI bridge (on by default in Proton 9+). AMD / Intel: see
 @STD@# OPTISCALER.txt (FSR / XeSS through OptiScaler, not included here).
@@ -41,10 +41,13 @@ ASI_SHA=@ASI_SHA@   # install/KCDDLSS.asi
 UAL_SHA=@UAL_SHA@   # install/version.dll
 @STD@DLSS_SHA=@DLSS_SHA@   # install/nvngx_dlss.dll
 FG_SHAS="@FG_SHAS@"   # install/FrameGeneration, name:sha256
+KNOWN="@KNOWN_SHAS@"   # every library a version of this mod has installed
 @OPTI@OPTI_SHA=@OPTI_SHA@   # install/OptiScaler/OptiScaler.dll
 LINE='"version"="native,builtin"'
-die() { echo; echo "ERROR: $*"; echo "Nothing more was changed."; exit 1; }
+COPIED=
+die() { echo; echo "ERROR: $*"; [ -n "$COPIED" ] && echo "Some files were already copied. Solve the problem, then run this installer again." || echo "Nothing was changed."; exit 1; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
+ours() { case " $KNOWN " in *" $(basename "$1"):$(sha "$1") "*) return 0;; esac; return 1; }   # a library an older version of this mod installed: replaced. Any other is your own: kept
 is_game() { [ -f "$1/Bin/Win64/KingdomCome.exe" ]; }
 steam_libs() {  # every Steam library folder, one per line
   local r
@@ -135,22 +138,30 @@ for e in $FG_SHAS; do f=install/FrameGeneration/${e%%:*}
 
 # 1. The files next to KingdomCome.exe
 cp -f "$SELF/install/KCDDLSS.asi" "$B/KCDDLSS.asi" || { rm -f "$B/KCDDLSS.asi"; die "Could not copy KCDDLSS.asi to $B."; }
+COPIED=1
 rm -f "$B/KCDDLSS.log"
 echo "Mod: Bin/Win64/KCDDLSS.asi copied."
 if [ -e "$B/KCDDLSS.ini" ]; then echo "Settings: Bin/Win64/KCDDLSS.ini is already there. Kept (delete it to get the defaults)."
 else cp -f "$SELF/install/KCDDLSS.ini" "$B/KCDDLSS.ini" || die "Could not copy KCDDLSS.ini to $B."; echo "Settings: Bin/Win64/KCDDLSS.ini copied."; fi
-@STD@if [ -e "$B/nvngx_dlss.dll" ]; then echo "DLSS: Bin/Win64/nvngx_dlss.dll is already there. Kept."
+@STD@if [ -e "$B/nvngx_dlss.dll" ] && ! ours "$B/nvngx_dlss.dll"; then echo "DLSS: Bin/Win64/nvngx_dlss.dll is already there and is your own version. Kept."
 @STD@else cp -f "$SELF/install/nvngx_dlss.dll" "$B/nvngx_dlss.dll" || { rm -f "$B/nvngx_dlss.dll"; die "Could not copy nvngx_dlss.dll to $B (disk full?). The half-copied file was removed."; }
 @STD@     cp -f "$SELF/install/NVIDIA-DLSS-LICENSE.txt" "$B/NVIDIA-DLSS-LICENSE.txt" 2>/dev/null; echo "DLSS: Bin/Win64/nvngx_dlss.dll copied (NVIDIA DLSS @DLSS_VERSION@)."; fi
-# Frame generation (off until switched on in the menu). AMD's and NVIDIA's libraries that are already there stay; the sl.* files must match the mod.
+@STD@# Coming from the OptiScaler download: its line in the settings would keep NVIDIA DLSS switched off.
+@STD@if grep -qiE '^[[:space:]]*NgxDll[[:space:]]*=[[:space:]]*OptiScaler' "$B/KCDDLSS.ini"; then
+@STD@  sed -i -E 's/^[[:space:]]*(NgxDll[[:space:]]*=)/;\1/I' "$B/KCDDLSS.ini"
+@STD@  echo "Settings: the mod used OptiScaler until now. This download uses NVIDIA DLSS: the NgxDll line in KCDDLSS.ini is switched off."
+@STD@  echo "          AMD, Intel or GeForce GTX card (also the Steam Deck)? Then install the OptiScaler download instead."
+@STD@fi
+@STD@[ -e /proc/driver/nvidia/version ] || echo "NOTE: no NVIDIA driver on this computer. On AMD and Intel (also the Steam Deck) take the OptiScaler download of the mod."
+# Frame generation (off until switched on in the menu). An AMD library that is already there stays; NVIDIA's files belong together and must match the mod.
 for e in $FG_SHAS; do f=${e%%:*}
-  case $f in sl.*) ;; *) [ -e "$B/$f" ] && { echo "Frame generation: Bin/Win64/$f is already there. Kept."; continue; };; esac
+  case $f in sl.*|nvngx_dlssg.dll) ;; *) [ -e "$B/$f" ] && { echo "Frame generation: Bin/Win64/$f is already there. Kept."; continue; };; esac
   cp -f "$SELF/install/FrameGeneration/$f" "$B/$f" || { rm -f "$B/$f"; die "Could not copy $f to $B (disk full?). The half-copied file was removed."; }
 done
 mkdir -p "$B/KCDDLSS-Licenses" && cp -f "$SELF/install/FrameGeneration/Licenses/"* "$B/KCDDLSS-Licenses/" 2>/dev/null
 echo "Frame generation: its files are in Bin/Win64. It is off until you switch it on in the game's menu."
 @OPTI@# OptiScaler: a different OptiScaler.dll already there is the user's own setup and stays.
-@OPTI@if [ -e "$B/OptiScaler.dll" ] && [ "$(sha "$B/OptiScaler.dll")" != "$OPTI_SHA" ]; then
+@OPTI@if [ -e "$B/OptiScaler.dll" ] && ! ours "$B/OptiScaler.dll"; then
 @OPTI@  echo "OptiScaler: Bin/Win64/OptiScaler.dll is already there and is a different file. Left alone, the mod uses it."
 @OPTI@else
 @OPTI@  for f in OptiScaler.dll libxess.dll libxess_dx11.dll libxell.dll amd_fidelityfx_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_vk.dll; do
@@ -245,10 +256,11 @@ fi
 
 cp -f "$SELF/Uninstall-Linux-SteamDeck.sh" "$GAME/KCDDLSS-Uninstall.sh" &&
   echo "Uninstaller copied to the game folder: KCDDLSS-Uninstall.sh"
+cp -f "$SELF/README.txt" "$GAME/KCDDLSS-README.txt" 2>/dev/null
 echo
-echo "Done. Start the game. Bin/Win64/KCDDLSS.log then shows \"dlss: CreateFeature ... result 0x1\" once the menu is up."
-@STD@echo "If that file does not appear, the loader did not start: see README.txt. \"no usable NGX core\" in the log on an"
+echo "Done. Start the game. If upscaling cannot run, the game shows the reason in the top left corner for 20 seconds."
+@STD@echo "If Bin/Win64/KCDDLSS.log does not appear, the loader did not start: see README.txt. \"no usable NGX core\" in the log on an"
 @STD@echo "NVIDIA card: add PROTON_ENABLE_NVAPI=1 to the launch options. AMD / Intel: see OPTISCALER.txt."
-@OPTI@echo "If that file does not appear, the loader did not start: see README.txt."
+@OPTI@echo "If Bin/Win64/KCDDLSS.log does not appear, the loader did not start: see README.txt."
 @OPTI@echo "Upscaler: OptiScaler. In the game press Insert for its overlay (FSR or XeSS). More: OPTISCALER.txt."
 echo "Settings (DLSS mode, preset, sharpness): Bin/Win64/KCDDLSS.ini, read at every start."

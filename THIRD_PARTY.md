@@ -10,7 +10,7 @@ No third-party binaries are stored in this repository. `release/build_release.sh
 
 ## Frame generation
 
-The release archive has these in `install/FrameGeneration`, with their licences in `Licenses`. The exact files are listed with their checksums in `release/framegen-files.txt`.
+The release archive has these in `install/FrameGeneration`, with their licences in `Licenses`. The exact files are listed with their checksums in `release/known-files.txt`.
 
 - AMD FidelityFX frame generation: `amd_fidelityfx_framegeneration_dx12.dll` from https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, taken from the OptiScaler 0.9.4 release. AMD licence, binary redistribution allowed. In both downloads.
 - NVIDIA Streamline 2.14.16: `sl.interposer.dll`, `sl.common.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll` from https://github.com/NVIDIA-RTX/Streamline. MIT; Reflex under its own SDK licence. Standard download only.

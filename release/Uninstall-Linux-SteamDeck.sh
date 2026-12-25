@@ -22,9 +22,7 @@ if [ ! -t 1 ] && [ -z "${KDL_TERM:-}" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WA
 fi
 
 UAL_SHA=@UAL_SHA@   # the version.dll this mod installs
-DLSS_SHA=@DLSS_SHA@   # the nvngx_dlss.dll this mod installs
-FG_SHAS="@FG_SHAS@"   # the frame generation files this mod installs, name:sha256
-@OPTI@OPTI_SHA=@OPTI_SHA@   # the OptiScaler.dll this mod installs
+KNOWN="@KNOWN_SHAS@"   # every library a version of this mod (either download) has installed, name:sha256
 LINE='"version"="native,builtin"'
 die() { echo; echo "ERROR: $*"; echo "Nothing more was changed."; exit 1; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -100,21 +98,16 @@ B=$GAME/Bin/Win64
 pgrep -f '[K]ingdomCome\.exe' >/dev/null && die "The game is running. Close it first."
 
 rm -f "$B/KCDDLSS.asi" "$B/KCDDLSS.ini" "$B/KCDDLSS.log" "$B/KCDDLSS.cmd" "$B"/KCDDLSS_*.ppm && echo "Mod: Bin/Win64/KCDDLSS.asi and its settings removed."
-if [ -e "$B/nvngx_dlss.dll" ]; then
-  if [ "$(sha "$B/nvngx_dlss.dll")" = "$DLSS_SHA" ]; then rm -f "$B/nvngx_dlss.dll" "$B/NVIDIA-DLSS-LICENSE.txt" && echo "DLSS: Bin/Win64/nvngx_dlss.dll removed."
-  else echo "DLSS: Bin/Win64/nvngx_dlss.dll is not the file this mod installs. Left alone."; fi
+HADOPTI=0; [ -e "$B/OptiScaler.dll" ] && HADOPTI=1
+for e in $KNOWN; do f=${e%%:*}; [ -e "$B/$f" ] && [ "$(sha "$B/$f")" = "${e#*:}" ] && rm -f "$B/$f"; done
+[ -e "$B/nvngx_dlss.dll" ] || rm -f "$B/NVIDIA-DLSS-LICENSE.txt"
+rm -rf "$B/KCDDLSS-Licenses"
+if [ $HADOPTI = 1 ] && [ ! -e "$B/OptiScaler.dll" ]; then
+  rm -rf "$B/OptiScaler.ini" "$B/OptiScaler.log" "$B/libxess.dll" "$B/libxess_dx11.dll" "$B/libxell.dll" "$B/amd_fidelityfx_dx12.dll" \
+         "$B/amd_fidelityfx_upscaler_dx12.dll" "$B/amd_fidelityfx_vk.dll" "$B/OptiScaler-Licenses" "$B/D3D12_Optiscaler" && echo "OptiScaler: its files removed from Bin/Win64."
 fi
-for e in $FG_SHAS; do f=${e%%:*}; [ -e "$B/$f" ] || continue
-  if [ "$(sha "$B/$f")" = "${e#*:}" ]; then rm -f "$B/$f"; else echo "Frame generation: Bin/Win64/$f is not the file this mod installs. Left alone."; fi
-done
-rm -rf "$B/KCDDLSS-Licenses"; echo "Frame generation: its files removed from Bin/Win64."
-@OPTI@if [ -e "$B/OptiScaler.dll" ]; then
-@OPTI@  if [ "$(sha "$B/OptiScaler.dll")" = "$OPTI_SHA" ]; then
-@OPTI@    rm -rf "$B/OptiScaler.dll" "$B/OptiScaler.ini" "$B/OptiScaler.log" "$B/libxess.dll" "$B/libxess_dx11.dll" "$B/libxell.dll" \
-@OPTI@           "$B/amd_fidelityfx_dx12.dll" "$B/amd_fidelityfx_upscaler_dx12.dll" "$B/amd_fidelityfx_vk.dll" "$B/OptiScaler-Licenses" "$B/D3D12_Optiscaler" &&
-@OPTI@      echo "OptiScaler: its files removed from Bin/Win64."
-@OPTI@  else echo "OptiScaler: Bin/Win64/OptiScaler.dll is not the file this mod installs. Left alone."; fi
-@OPTI@fi
+echo "Libraries: DLSS and frame generation files of this mod removed from Bin/Win64."
+for f in $(printf '%s\n' $KNOWN | cut -d: -f1 | sort -u); do [ -e "$B/$f" ] && echo "  $f is not a file this mod installs. Left alone."; done
 for MODS in "$GAME/Mods" "$GAME/mods"; do
   [ -d "$MODS/KCDDLSS" ] && rm -rf "$MODS/KCDDLSS" && echo "Menu: Mods/KCDDLSS removed."
   [ -f "$MODS/mod_order.txt" ] && grep -qix 'KCDDLSS' "$MODS/mod_order.txt" && { grep -vix 'KCDDLSS' "$MODS/mod_order.txt" > "$MODS/mod_order.kcddlss-tmp"; mv -f "$MODS/mod_order.kcddlss-tmp" "$MODS/mod_order.txt"; }
@@ -163,6 +156,7 @@ if [ $LOADER_GONE = 1 ]; then
   fi
 fi
 
-rm -f "$GAME/KCDDLSS-Uninstall.sh"
+rm -f "$GAME/KCDDLSS-Uninstall.sh" "$GAME/KCDDLSS-README.txt"
 echo
-echo "Done. The game renders as before (its own TAA and upscaling settings apply again)."
+echo "Done. The game renders as before."
+echo "If the picture has no anti-aliasing now (versions up to 1.1.1 could leave it off): Settings, Graphics, Antialiasing."

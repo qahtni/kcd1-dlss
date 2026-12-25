@@ -50,10 +50,14 @@ FG_AMD=${FG_AMD:-work/fidelityfx-fg/amd_fidelityfx_framegeneration_dx12.dll}; FG
 FG_FILES=$FG_AMD; [ -n "$OPTI" ] || for f in sl.interposer sl.common sl.dlss_g sl.reflex sl.pcl nvngx_dlssg; do FG_FILES="$FG_FILES $FG_SL/$f.dll"; done
 FG_SIZES=; FG_SHAS=
 for f in $FG_FILES; do n=$(basename "$f"); h=$(sha256sum "$f" | cut -d' ' -f1)
-  grep -qx "$n $h" "$R/framegen-files.txt" || { echo "$f is not the file listed in $R/framegen-files.txt"; exit 1; }
+  grep -qx "$n $(stat -c %s "$f") $h" "$R/known-files.txt" || { echo "$f is not listed in $R/known-files.txt"; exit 1; }
   FG_SIZES="$FG_SIZES $n:$(stat -c %s "$f")"; FG_SHAS="$FG_SHAS $n:$h"; done
 FG_SIZES=${FG_SIZES# }; FG_SHAS=${FG_SHAS# }
 ASI_SHA=$(sha256sum "$ASI" | cut -d' ' -f1); UAL_SHA=$(sha256sum "$UAL" | cut -d' ' -f1); DLSS_SHA=$(sha256sum "$DLSS" | cut -d' ' -f1)
+# every library any release has installed (both downloads): the installers replace these, the uninstallers remove these
+KNOWN_SIZES=$(awk '!/^#/ && NF==3 {printf "%s%s:%s", s, $1, $2; s=" "}' $R/known-files.txt); KNOWN_SHAS=$(awk '!/^#/ && NF==3 {printf "%s%s:%s", s, $1, $3; s=" "}' $R/known-files.txt)
+grep -qx "nvngx_dlss.dll $(stat -c %s "$DLSS") $DLSS_SHA" $R/known-files.txt || { echo "$DLSS is not listed in $R/known-files.txt"; exit 1; }
+[ -z "$OPTI" ] || grep -qx "OptiScaler.dll $OPTI_SIZE $OPTI_SHA" $R/known-files.txt || { echo "OptiScaler.dll is not listed in $R/known-files.txt"; exit 1; }
 rm -rf "$STAGE"; mkdir -p "$S/install"
 mkdir -p "$S/debug"; cp -p "$DASI" "$S/debug/KCDDLSS.asi"; cp -p "$ASI" "$S/install/KCDDLSS.asi"; cp -p "$UAL" "$S/install/version.dll"
 [ -n "$OPTI" ] || cp -p "$DLSS" "$S/install/nvngx_dlss.dll"
@@ -84,7 +88,7 @@ PY
   sed 's/\r$//; s/$/\r/' "$OPTI_LIC" > "$O/Licenses/OptiScaler-LICENSE.txt"
 fi
 # 0.8.0: no Mods/KCDDLSS pak any more; the plugin adds the menu rows in memory (tools/asi/menu_rows.h from tools/menu-mod/MM_AdvancedGraphics.xml)
-fill() { sed -e "/^$DROP/d" -e "s/^$KEEP//" "$1" | sed -e "s/@OPTI_VERSION@/$OPTI_VERSION/g; s/@OPTI_SHA@/$OPTI_SHA/; s/@OPTI_SIZE@/$OPTI_SIZE/" -e "s/@VERSION@/$VER/g; s/@ASI_SHA@/$ASI_SHA/; s/@UAL_SHA@/$UAL_SHA/; s/@DLSS_SHA@/$DLSS_SHA/; s/@ASI_SIZE@/$(stat -c %s "$ASI")/; s/@UAL_SIZE@/$(stat -c %s "$UAL")/; s/@DLSS_SIZE@/$(stat -c %s "$DLSS")/; s/@DLSS_VERSION@/$DLSS_VERSION/g; s/@FG_SIZES@/$FG_SIZES/g; s/@FG_SHAS@/$FG_SHAS/g"; }
+fill() { sed -e "/^$DROP/d" -e "s/^$KEEP//" "$1" | sed -e "s/@OPTI_VERSION@/$OPTI_VERSION/g; s/@OPTI_SHA@/$OPTI_SHA/; s/@OPTI_SIZE@/$OPTI_SIZE/" -e "s/@VERSION@/$VER/g; s/@ASI_SHA@/$ASI_SHA/; s/@UAL_SHA@/$UAL_SHA/; s/@DLSS_SHA@/$DLSS_SHA/; s/@ASI_SIZE@/$(stat -c %s "$ASI")/; s/@UAL_SIZE@/$(stat -c %s "$UAL")/; s/@DLSS_SIZE@/$(stat -c %s "$DLSS")/; s/@DLSS_VERSION@/$DLSS_VERSION/g; s/@FG_SIZES@/$FG_SIZES/g; s/@FG_SHAS@/$FG_SHAS/g; s/@KNOWN_SIZES@/$KNOWN_SIZES/g; s/@KNOWN_SHAS@/$KNOWN_SHAS/g"; }
 for f in Install-Windows.bat Uninstall-Windows.bat Report-Windows.bat README.txt OPTISCALER.txt; do src=$f; [ -n "$OPTI" ] && [ "$f" = OPTISCALER.txt ] && src=OPTISCALER-included.txt; fill "$R/$src" | sed 's/\r$//; s/$/\r/' > "$S/$f"; done
 for f in Install-Linux-SteamDeck.sh Uninstall-Linux-SteamDeck.sh; do
   fill "$R/$f" | python3 -I -c 'import sys; s=sys.stdin.read(); py=open(sys.argv[1]).read().rstrip("\n"); assert s.count("@LAUNCH_OPTION_PY@\n")==1; sys.stdout.write(s.replace("@LAUNCH_OPTION_PY@\n", py+"\n"))' "$R/launch_option.py" > "$S/$f"

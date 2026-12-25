@@ -28,10 +28,15 @@ exit /b 0
 :body
 echo KCDDLSS report @VERSION@, %DATE% %TIME%
 ver
-echo Game folder: %GAME%
+echo Game folder: "%GAME%"
 echo.
 echo --- Bin\Win64: dll, asi, ini, log (size, name, date)
 for %%F in ("%B%\*.dll" "%B%\*.asi" "%B%\*.asi.off" "%B%\*.ini" "%B%\*.log") do echo %%~zF  %%~nxF  %%~tF
+for %%F in ("%B%\scripts\*.asi" "%B%\plugins\*.asi") do echo %%~zF  %%~nxF  %%~tF  ^(in scripts or plugins^)
+echo.
+echo --- KCDDLSS.ini, lines that are switched on
+if exist "%B%\KCDDLSS.ini" findstr /r /v /c:"^ *;" /c:"^ *$" "%B%\KCDDLSS.ini"
+if not exist "%B%\KCDDLSS.ini" echo not there
 echo.
 echo --- loader
 call :loader
@@ -95,7 +100,7 @@ if not exist "%L%" echo There is no KCDDLSS.log: the mod was not loaded when the
 if not exist "%L%" exit /b
 echo "%L%", key lines (the full file has more):
 rem Short enough to paste into a comment: no NGX / module / per-frame lines, at most 3 lines of a kind, problems always kept.
-powershell -NoProfile -Command "$c = @{}; Get-Content -LiteralPath $env:L -TotalCount 4000 | Where-Object { if ($_ -match '^\s*$|^NGX\[|^env: module|^probe:|^sampler cache:|^res:|^mv:') { $false } elseif ($_ -match 'unsupported|SELF-CHECK|differ|fail|cannot|unresolved|not installed|skipped') { $true } else { $k = $_.Substring(0, [Math]::Min(11, $_.Length)); $c[$k] = 1 + $c[$k]; $c[$k] -le 3 } } | Select-Object -First 60 | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) + ' ...' } else { $_ } }" 2>nul
+powershell -NoProfile -Command "$c = @{}; Get-Content -LiteralPath $env:L -TotalCount 4000 | ForEach-Object { $_ -replace '^\d\d:\d\d:\d\d\.\d+ ', '' } | Where-Object { if ($_ -match '^\s*$|^NGX\[|^env: module|^probe:|^sampler cache:|^res:|^mv:') { $false } elseif ($_ -match 'unsupported|SELF-CHECK|differ|fail|cannot|unresolved|not installed|skipped') { $true } else { $k = $_.Substring(0, [Math]::Min(11, $_.Length)); $c[$k] = 1 + $c[$k]; $c[$k] -le 3 } } | Select-Object -First 60 | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) + ' ...' } else { $_ } }" 2>nul
 exit /b
 
 :size
@@ -115,7 +120,12 @@ for /f "tokens=2,*" %%A in ('reg query "HKCU\Software\Valve\Steam" /v SteamPath 
 if not defined STEAM set "STEAM=%ProgramFiles(x86)%\Steam"
 set "STEAM=%STEAM:/=\%"
 call :trylib "%STEAM%"
+rem Steam writes this file in UTF-8: without the code page a library in a folder with letters like u-umlaut is not found.
+set "CP="
+for /f "tokens=2 delims=:." %%C in ('chcp') do set "CP=%%C"
+chcp 65001 >nul 2>nul
 if exist "%STEAM%\steamapps\libraryfolders.vdf" for /f usebackq^ tokens^=2^,4^ delims^=^" %%A in ("%STEAM%\steamapps\libraryfolders.vdf") do if /i "%%A"=="path" call :trylib "%%B"
+if defined CP chcp %CP% >nul 2>nul
 if defined GAME exit /b
 call :trydir "%ProgramFiles(x86)%\GOG Galaxy\Games\Kingdom Come Deliverance"
 call :trydir "%ProgramFiles%\Epic Games\KingdomComeDeliverance"

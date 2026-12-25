@@ -203,7 +203,7 @@ def edit(path, mode):
     nl = "\r\n" if "\r\n" in s else "\n"
     apps, app, lo = find_opts(s)
     if apps is None:
-        return False, "no Steam app settings in this file, left alone"
+        return None, "never started a game, nothing to do"   # a second or a family account: neither done nor failed
     old = lo.value if lo else ""
     if mode == "remove":
         new = remove_value(old)
@@ -260,26 +260,33 @@ def main():
         got = []
         for p in sys.argv[2:]:
             try:
-                _, _, lo = find_opts(open(p, encoding="utf-8", newline="").read())
+                apps, _, lo = find_opts(open(p, encoding="utf-8", newline="").read())
+                if apps is None:
+                    continue
                 got.append(lo is not None and add_value(lo.value)[1] == "already")
             except (OSError, ValueError, UnicodeDecodeError):
                 got.append(False)
-        return 0 if all(got) else (3 if not any(got) else 1)
+        return 0 if got and all(got) else (3 if not any(got) else 1)
     if len(sys.argv) < 3 or sys.argv[1] not in ("add", "remove", "suggest"):
         print("usage: launch_option.py add|remove|suggest localconfig.vdf...")
         return 2
-    ok = True
+    done = failed = 0
     for p in sys.argv[2:]:
         try:
             good, msg = edit(p, sys.argv[1])
         except (OSError, ValueError, UnicodeDecodeError) as e:
             good, msg = False, "could not read or write it (%s), left alone" % e
         user = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(p))))
+        if sys.argv[1] == "suggest" and good is None:
+            continue
         print(msg if sys.argv[1] == "suggest" else "  Steam user %s: %s" % (user, msg))
-        ok = ok and good
+        done += good is True
+        failed += good is False
         if sys.argv[1] == "suggest":
+            if good is None:
+                continue
             break
-    return 0 if ok else 1
+    return 0 if done and not failed else 1
 
 
 if __name__ == "__main__":
