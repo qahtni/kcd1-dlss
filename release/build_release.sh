@@ -8,7 +8,7 @@
 # Needs tools/asi/out/KCDDLSS.asi (run tools/asi/build.sh first; or ASI=<file> env to use another binary), tools/windows/KCDDLSS.ini and 7z.
 # Fills @VERSION@ @ASI_SHA@ @UAL_SHA@ @DLSS_SHA@ @ASI_SIZE@ @UAL_SIZE@ @DLSS_SIZE@ @DLSS_VERSION@, inlines launch_option.py.
 # .bat/.ini/README get CRLF; .sh stay LF and executable.
-# OptiScaler download: OPTISCALER=<folder of the extracted Optiscaler_0.9.4-final.20260718._MM.7z> (env) builds
+# OptiScaler download: OPTISCALER=<folder of the extracted Optiscaler_0.9.5-final.20261116.7z> (env) builds
 #   dist/KCDDLSS-<version>-OptiScaler.7z instead (top folder KCDDLSS-OptiScaler): no nvngx_dlss.dll; install/OptiScaler/ =
 #   OptiScaler.dll, OptiScaler.ini (Dx11Upscaler=fsr31_12, the only change), the FSR / XeSS DLLs, D3D12_Optiscaler/D3D12Core.dll, Licenses (the release's
 #   AMD / Intel texts + OptiScaler's GPL-3.0 text, OPTISCALER_LICENSE env, default downloads/optiscaler-license/LICENSE).
@@ -24,7 +24,7 @@ R=release; OPTI=${OPTISCALER:-}
 OPTI_FILES="OptiScaler.dll libxess.dll libxess_dx11.dll libxell.dll amd_fidelityfx_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_vk.dll"
 if [ -n "$OPTI" ]; then
   OPTI=$(realpath "$OPTI"); OPTI_LIC=$(realpath "${OPTISCALER_LICENSE:-downloads/optiscaler-license/LICENSE}")
-  OPTI_VERSION=0.9.4; OPTI_SHA=fbfb6676b829dad7e020fb830586a16aa0ec6add78016db48ef12e2ae1803231
+  OPTI_VERSION=0.9.5; OPTI_SHA=e2300905b2b7e6e14c8c4b02c0c555c4582fafc92a2e36e117ce027b7e259d59
   [ "$(sha256sum "$OPTI/OptiScaler.dll" | cut -d' ' -f1)" = "$OPTI_SHA" ] || { echo "$OPTI/OptiScaler.dll is not OptiScaler $OPTI_VERSION"; exit 1; }
   head -2 "$OPTI_LIC" | grep -q 'GNU GENERAL PUBLIC LICENSE' || { echo "$OPTI_LIC is not the GPL text"; exit 1; }
   OPTI_SIZE=$(stat -c %s "$OPTI/OptiScaler.dll"); KEEP=@OPTI@; DROP=@STD@
@@ -77,7 +77,7 @@ else
 import sys
 s = open(sys.argv[1], 'rb').read()
 old = b'\nDx11Upscaler=auto'; assert s.count(old) == 1, 'Dx11Upscaler=auto not found once'
-s = s.replace(old, b'\nDx11Upscaler=fsr31_12', 1)   # FSR 3.1 via DX12: upgrades to FSR 4 on RDNA 3/4
+s = s.replace(old, b'\nDx11Upscaler=fsr31_12', 1)   # FSR 3.1 via DX12: upgrades to FSR 4 on RDNA 2/3/4
 # GPU spoofing off: KCD has no DLSS of its own to fool, and with it on OptiScaler 0.9.4 hangs at start when another game in the
 # same Steam library has an nvngx_dlss.dll (CreateFileW hook re-enters its own static init; Nexus report 2026-11-15)
 for old, new in ((b'\nStreamlineSpoofing=auto', b'\nStreamlineSpoofing=false'), (b'\nDxgi=auto', b'\nDxgi=false')):

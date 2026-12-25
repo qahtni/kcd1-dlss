@@ -163,7 +163,8 @@ MacBook Air M5 (macOS 27.2, CrossOver 26.3).
 
 CHANGES
 @VERSION@
-- The finished version. Same mod as 1.2.1.
+- The finished version. Same plugin as 1.2.1.
+@OPTI@- OptiScaler 0.9.5 with FSR 4.1.2 (was 0.9.4): FSR 4 also on Radeon RX 6000.
 1.2.1
 - Fixed: changing the mode in the pause menu turned the picture white until the
   game went on.

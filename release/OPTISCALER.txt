@@ -12,7 +12,7 @@ KCDDLSS-@VERSION@-OptiScaler.7z. OptiScaler is in it and the installer sets it
 up; nothing below is needed then. This file is for adding it to this download
 yourself. OptiScaler is a separate project, get it from
   https://github.com/optiscaler/OptiScaler/releases
-(the .7z of the latest release; the mod was tested with 0.9.4). Its wiki:
+(the .7z of the latest release; the mod was tested with 0.9.5). Its wiki:
 https://github.com/optiscaler/OptiScaler/wiki
 
 WHICH UPSCALER YOU GET
@@ -21,7 +21,7 @@ The game is DirectX 11. OptiScaler's choices for DX11 are:
 - XeSS 2 natively on DX11 (Intel Arc only);
 - FSR 3.1 "via DX12" (fsr31_12): a background DX12 device does the
   upscaling, which costs up to about 10% but is the only way to FSR 4
-  (RDNA 4 officially; RDNA 3 works too) and to XeSS on non-Intel cards.
+  and to XeSS on non-Intel cards.
 Change it any time in the game with OptiScaler's overlay: press Insert
 (Alt+Insert on some keyboard layouts). The upscaler, FSR 4 on/off,
 sharpening and the frame counter (Page Up) are all in there.
@@ -48,7 +48,7 @@ WINDOWS
    the menu to open OptiScaler's overlay and pick the upscaler.
 5. Optional, in Bin\Win64\OptiScaler.ini (section [Upscalers]):
      Dx11Upscaler=fsr31_12   with  Fsr4Update=true  (section [FSR])
-       = FSR 4 on Radeon RX 7000/9000;
+       = FSR 4 on Radeon RX 7000/9000 (RX 6000 from 0.9.5);
      Dx11Upscaler=fsr31      = FSR 3.1 native DX11 (older Radeon, GeForce);
      Dx11Upscaler=xess       = XeSS 2 on Intel Arc.
    The overlay changes the same settings and saves them for you.

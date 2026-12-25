@@ -2,7 +2,9 @@
 
 ## 2.0 (2026-12-26)
 
-The finished version. The mod does the same as 1.2.1; only the version number and the texts changed.
+The finished version. The plugin does the same as 1.2.1.
+
+- OptiScaler download: OptiScaler 0.9.5 instead of 0.9.4, with FSR 4.1.2. FSR 4 now also runs on Radeon RX 6000 cards and newer Ryzen graphics, and a memory leak in DirectX 11 games is fixed. The installers replace 0.9.4 and keep `OptiScaler.ini`; an OptiScaler of your own stays.
 
 ## 1.2.1 (2026-12-26)
 

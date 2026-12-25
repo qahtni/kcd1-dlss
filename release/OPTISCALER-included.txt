@@ -39,10 +39,12 @@ The game is DirectX 11. OptiScaler's choices for DX11 are:
 - XeSS 2 natively on DX11 (Intel Arc only);
 - FSR 3.1 "via DX12" (fsr31_12): a background DX12 device does the
   upscaling, which costs up to about 10% but is the only way to FSR 4
-  (RDNA 4 officially; RDNA 3 works too) and to XeSS on non-Intel cards.
+  and to XeSS on non-Intel cards.
 This download sets FSR 3.1 via DX12 (Dx11Upscaler=fsr31_12 in OptiScaler.ini):
-OptiScaler upgrades it to FSR 4 by itself on Radeon RX 9000 and RX 7000
-cards (Fsr4Update=auto); every other card gets FSR 3.1.
+OptiScaler upgrades it to FSR 4 by itself (Fsr4Update=auto) on Radeon RX
+9000, RX 7000 and RX 6000 cards and on newer Ryzen graphics (Ryzen AI 300 /
+400, Z2 Extreme, Z2 A). Every other card gets FSR 3.1, the Steam Deck too:
+AMD does not list its chip for FSR 4.
 Change it any time in the game with OptiScaler's overlay: press Insert
 (Alt+Insert on some keyboard layouts). The upscaler, FSR 4 on/off,
 sharpening and the frame counter (Page Up) are all in there. The overlay
@@ -52,7 +54,7 @@ Balanced, ...) as usual; OptiScaler does the upscaling.
 
 Or set it in Bin\Win64\OptiScaler.ini with a text editor:
   [Upscalers] Dx11Upscaler=fsr31_12  = this download's setting (FSR 4 on
-    Radeon RX 7000 / 9000, FSR 3.1 elsewhere)
+    Radeon RX 6000 / 7000 / 9000, FSR 3.1 elsewhere)
   [Upscalers] Dx11Upscaler=fsr31     = FSR 3.1 native DX11, no DX12 device
     (about 10% faster than fsr31_12 on cards without FSR 4)
   [Upscalers] Dx11Upscaler=fsr22     = FSR 2.2, OptiScaler's own default
@@ -93,11 +95,11 @@ LICENCES AND SOURCE CODE
   version 3 (install\OptiScaler\Licenses\OptiScaler-LICENSE.txt). The files
   come from the official release, unmodified except one line in
   OptiScaler.ini (Dx11Upscaler=auto changed to Dx11Upscaler=fsr31_12):
-  Optiscaler_0.9.4-final.20260718._MM.7z
-  (https://github.com/optiscaler/OptiScaler/releases/tag/v0.9.4).
+  Optiscaler_0.9.5-final.20261116.7z
+  (https://github.com/optiscaler/OptiScaler/releases/tag/v0.9.5).
   Source code of exactly this version:
-  https://github.com/optiscaler/OptiScaler/tree/v0.9.4
-  (commit 7534ad00bf9e590eedb99e8dd9fd8c89dae3654f).
+  https://github.com/optiscaler/OptiScaler/tree/v0.9.5
+  (commit 90d9568d576d93ebb2d6c1c207596d21e9900651).
   OptiScaler uses FreeType, under the FreeType License
   (https://gitlab.freedesktop.org/freetype/freetype/-/blob/master/docs/FTL.TXT):
   portions of this software are copyright (C) The FreeType Project
