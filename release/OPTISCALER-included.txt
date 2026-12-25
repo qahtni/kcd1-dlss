@@ -75,8 +75,8 @@ own log, Bin\Win64\OptiScaler.log, when LogToFile=true is set in
 OptiScaler.ini (off by default).
 
 BACK TO DLSS, OR WITHOUT OPTISCALER
-- GeForce RTX: install the standard download over this one, then set
-  NgxDll = (empty) in Bin\Win64\KCDDLSS.ini.
+- GeForce RTX: install the standard download over this one. Its installer
+  switches the NgxDll line off.
 - The uninstaller (KCDDLSS-Uninstall.bat / KCDDLSS-Uninstall.sh in the game
   folder) removes the mod and the OptiScaler files it installed.
 

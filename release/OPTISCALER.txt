@@ -5,8 +5,12 @@ The mod talks to the upscaler through NVIDIA's NGX interface. OptiScaler
 is a free, open-source layer that answers that interface with AMD FSR
 2.2 / 3.1 / 4, Intel XeSS or DLSS, on any GPU vendor. So with OptiScaler
 in place, AMD and Intel cards (and NVIDIA cards that prefer FSR or XeSS)
-get the same upscaled rendering. OptiScaler is a separate project and is
-NOT included in this archive: download it yourself from
+get the same upscaled rendering.
+
+THE EASY WAY, also for the Steam Deck: take the mod's other download,
+KCDDLSS-@VERSION@-OptiScaler.7z. OptiScaler is in it and the installer sets it
+up; nothing below is needed then. This file is for adding it to this download
+yourself. OptiScaler is a separate project, get it from
   https://github.com/optiscaler/OptiScaler/releases
 (the .7z of the latest release; the mod was tested with 0.9.4). Its wiki:
 https://github.com/optiscaler/OptiScaler/wiki
@@ -36,9 +40,7 @@ WINDOWS
    OptiScaler wiki suggests for other games: here the mod loads it by
    name. Leave fakenvapi and its frame-generation files out, the mod has
    its own frame generation (README.txt).
-3. Open Bin\Win64\KCDDLSS.ini in a text editor and change the line
-     NgxDll =
-   to
+3. Open Bin\Win64\KCDDLSS.ini in a text editor and add the line
      NgxDll = OptiScaler.dll
 4. Start the game. Bin\Win64\KCDDLSS.log now says
      NGX provider from KCDDLSS.ini NgxDll: ...\Bin\Win64\OptiScaler.dll
@@ -50,15 +52,15 @@ WINDOWS
      Dx11Upscaler=fsr31      = FSR 3.1 native DX11 (older Radeon, GeForce);
      Dx11Upscaler=xess       = XeSS 2 on Intel Arc.
    The overlay changes the same settings and saves them for you.
-To go back to DLSS set NgxDll = (empty) again; to remove OptiScaler delete
-the files from step 2.
-DLSS itself does not need OptiScaler: on a GeForce leave NgxDll empty.
+To go back to DLSS delete that line; to remove OptiScaler delete the files
+from step 2. DLSS itself does not need OptiScaler.
 Note for GeForce users: with OptiScaler active the plugin's own DLSS
 preset choice (Preset = in KCDDLSS.ini) is handled by OptiScaler instead.
 
 STEAM DECK / LINUX (PROTON)
-Nothing to copy. Recent GE-Proton and Proton-CachyOS builds carry
-OptiScaler and switch it on with an environment variable:
+With this download there is nothing to copy: recent GE-Proton and
+Proton-CachyOS builds carry OptiScaler and switch it on with a variable. (The
+OptiScaler download works with any Proton 9 or newer; do not combine the two.)
 1. Install the mod (Install-Linux-SteamDeck.sh), start the game once.
 2. Right-click the game in Steam > Properties > General > Launch Options
    and put PROTON_USE_OPTISCALER=1 in front of the line the installer left
@@ -70,8 +72,8 @@ OptiScaler and switch it on with an environment variable:
    Proton-CachyOS build. Valve's own Proton does not carry OptiScaler.
 3. Start the game. Proton places OptiScaler as nvngx.dll in Bin/Win64 for
    the session; the mod finds it there (KCDDLSS.log: "NGX core from the
-   game folder: ...\Bin\Win64\nvngx.dll"). Leave NgxDll = empty in
-   KCDDLSS.ini on Linux.
+   game folder: ...\Bin\Win64\nvngx.dll"). KCDDLSS.ini needs no NgxDll line
+   this way.
 4. Press Insert in the game for OptiScaler's overlay. The upscaler can also
    be preset in the launch options with PROTON_OPTISCALER_CONFIG, for
    example FSR 4 for everything:

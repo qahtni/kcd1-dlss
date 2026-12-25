@@ -8,7 +8,8 @@ How it works: [HOW-IT-WORKS.md](HOW-IT-WORKS.md). Changes: [CHANGELOG.md](CHANGE
 
 ## What you get
 
-- New rows in Options > Advanced Graphics: **DLSS / Upscaling** (Off, DLAA, Ultra Quality, Quality, Balanced, Performance, Ultra Perf) and **DLSS Model** (Transformer, CNN). Both switch live.
+- New rows in Options > Advanced Graphics: **DLSS / Upscaling** (Off, DLAA, Ultra Quality, Quality, Balanced, Performance, Ultra Perf), **Sharpening** and **DLSS Model** (Transformer, CNN). They switch live. The first start picks the mode for your screen.
+- A status line (`r_DLSSInfo 1` in the console): mode, resolutions, frame rate, or the reason why nothing is upscaled.
 - **Frame Generation** (off by default): 2x with DLSS Frame Generation on GeForce RTX 40 / 50, FSR 3 on every other card and on Linux. RTX 50 also gets 3x and 4x, which are untested. Turn VSync off, and restart the game after switching it on.
 - Less blocky global illumination at DLSS render sizes, a smooth character outline in the inventory, the [30 FPS Grass Fix](https://github.com/qahtni/kcd1-30fps-grass-fix) built in.
 - No game file is changed. Everything is set in memory at start.
@@ -17,15 +18,16 @@ How it works: [HOW-IT-WORKS.md](HOW-IT-WORKS.md). Changes: [CHANGELOG.md](CHANGE
 
 From the [Releases page](https://github.com/qahtni/kcd1-dlss/releases/latest) or Nexus Mods:
 
-- `KCDDLSS-<version>.7z`: NVIDIA GeForce RTX 20 series or newer. DLSS included.
-- `KCDDLSS-<version>-OptiScaler.7z`: AMD and Intel cards. OptiScaler included and set up.
+- `KCDDLSS-<version>.7z`: NVIDIA GeForce RTX 20 series or newer, and Macs. DLSS included.
+- `KCDDLSS-<version>-OptiScaler.7z`: AMD, Intel, GeForce GTX, Steam Deck. OptiScaler included and set up.
 
-Needs game version 1.9.8 (Steam; GOG and Epic are experimental) and Windows, or Linux / Steam Deck with Proton 9 or newer.
+Needs game version 1.9.8 (Steam; GOG and Epic are experimental) and Windows, Linux / Steam Deck with Proton 9 or newer, or a Mac with Apple silicon and CrossOver 26.
 
 ## Install
 
 - **Windows:** extract, double-click `Install-Windows.bat`.
 - **Steam Deck / Linux:** Desktop Mode, exit Steam, run `bash Install-Linux-SteamDeck.sh` in the extracted folder.
+- **Mac (Apple silicon, CrossOver 26):** quit Steam in the bottle and CrossOver, then run `bash Install-Mac.sh` in the extracted folder. The game starts at Low on a Mac, set the quality yourself.
 - **By hand:** copy the files in `install\` (and the .dll files in `install\FrameGeneration`) into `Bin\Win64`. On Linux add the launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 
 It works when `Bin\Win64\KCDDLSS.log` has a line like `dlss: CreateFeature 1920x1080 -> 3840x2160 Performance ... result 0x1`.
@@ -34,7 +36,7 @@ Uninstall: `KCDDLSS-Uninstall.bat` or `bash KCDDLSS-Uninstall.sh` in the game fo
 
 ## Settings
 
-`Bin\Win64\KCDDLSS.ini`: `Mode`, `Preset`, `FrameGeneration`, `Sharpness`, `MipBiasOffset`, `GIFullRes`, `InventoryFix`. The rest is in the archive's `README.txt` under ADVANCED SETTINGS.
+`Bin\Win64\KCDDLSS.ini`: `Mode`, `Preset`, `FrameGeneration`, `Sharpness`, `MipBiasOffset`, `GIFullRes`, `InventoryFix`, `ShowInfo`. The rest is in the archive's `README.txt`.
 
 ## Building from source
 
