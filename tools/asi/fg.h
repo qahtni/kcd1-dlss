@@ -69,7 +69,7 @@ static struct {
     UINT dbg; int only, dump;              /* console: fgdebug, fgonly, fgdump */
     ID3D12Device *d12p;                    /* Streamline's proxy of the device: the queue and the swap chain use it, so it stays */
     int sl, told_max; unsigned told_status;   /* DLSS Frame Generation instead of FSR 3 */
-    int ten, hdr; float peak;              /* with the KCDHDR plugin: 10-bit buffers filled from fin; hdr: Windows takes HDR10 now (-1 = not asked yet) */
+    int ten, hdr; unsigned hd_n; float peak;              /* with the KCDHDR plugin: 10-bit buffers filled from fin; hdr: Windows takes HDR10 now (-1 = not asked yet) */
     FgslIn in; float pv[16], pp[16], pc[3];   /* its input, and the camera of the frame before */
 } g_fg;
 static HRESULT (WINAPI *g_real_cdf1)(REFIID, void **);
@@ -468,16 +468,30 @@ static void fg_hd_attach(void)
     hr = IDXGISwapChain4_ResizeBuffers(g_fg.sc, 2, g_fg.w, g_fg.h, DXGI_FORMAT_R8G8B8A8_UNORM, g_fg.sl && g_fg.tear ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     LOGC(log_s("fg: KCDHDR cannot work with this swap chain: no HDR (result "); log_x((ULONG_PTR)(DWORD)hr); log_s(")"));
 }
+static HRESULT fg_hd_space(void)
+{
+    HRESULT hr = IDXGISwapChain4_SetColorSpace1(g_fg.sc, g_fg.hdr > 0 ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    if (g_wine) {   /* gamescope and the display want to know how bright it gets; without it they assume a value of their own */
+        DXGI_HDR_METADATA_HDR10 m; memset(&m, 0, sizeof m);
+        m.RedPrimary[0] = 35400; m.RedPrimary[1] = 14600; m.GreenPrimary[0] = 8500; m.GreenPrimary[1] = 39850; m.BluePrimary[0] = 6550; m.BluePrimary[1] = 2300; m.WhitePoint[0] = 15635; m.WhitePoint[1] = 16450;   /* BT.2020, D65, in 1/50000 */
+        m.MaxMasteringLuminance = (UINT)g_fg.peak; m.MinMasteringLuminance = 1; m.MaxContentLightLevel = (UINT16)(g_fg.peak > 10000 ? 10000 : g_fg.peak); m.MaxFrameAverageLightLevel = (UINT16)(g_fg.peak > 10000 ? 5000 : g_fg.peak / 2);
+        if (g_fg.hdr > 0) IDXGISwapChain4_SetHDRMetaData(g_fg.sc, DXGI_HDR_METADATA_TYPE_HDR10, sizeof m, &m); else IDXGISwapChain4_SetHDRMetaData(g_fg.sc, DXGI_HDR_METADATA_TYPE_NONE, 0, NULL);
+    }
+    return hr;
+}
 static void fg_hd_mode(void)   /* Windows' HDR switch, also while the game runs */
 {
     KcdHdrState s; int h; HRESULT hr; memset(&s, 0, sizeof s); s.size = sizeof s;
     if (!g_hd.State(&s)) return;
     h = s.hdr != 0; g_fg.peak = s.peak;
-    if (h == g_fg.hdr) return;
+    if (h == g_fg.hdr) {   /* DXVK 3.2 answers OK and then puts its own colour space back in Present (found by the KCDHDR project): say it again. It ignores a value it has already */
+        if (g_wine && (++g_fg.hd_n <= 3 || g_fg.hd_n % 60 == 0)) fg_hd_space();
+        return;
+    }
     if (g_fg.fgctx) fg_configure(0, g_fg.id);
     fg_idle(); fg_ctx_free();
-    g_fg.hdr = h; g_fg.reset = 1; if (g_fg.hold < 3) g_fg.hold = 3;
-    hr = IDXGISwapChain4_SetColorSpace1(g_fg.sc, h ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    g_fg.hdr = h; g_fg.hd_n = 0; g_fg.reset = 1; if (g_fg.hold < 3) g_fg.hold = 3;
+    hr = fg_hd_space();
     LOGC(log_s("fg: output is now "); log_s(h ? "HDR10, up to " : "SDR in 10 bits, up to "); log_u((unsigned)s.peak); log_s(" nits (result "); log_x((ULONG_PTR)(DWORD)hr); log_s(")"));
 }
 static HRESULT fg_present_(UINT sync, UINT flags);
