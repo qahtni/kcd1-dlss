@@ -29,9 +29,11 @@ build is needed: the copy in the game folder is used. If your Proton build
 has its own OptiScaler switched on (PROTON_USE_OPTISCALER=1), turn that off
 for this game or use the standard download: with two OptiScalers at once the
 upscaling still runs, but FSR 4 is not detected.
-Tested: Windows 11 (RTX 4070, FSR 3.1 via DX12) and GE-Proton 11-12 on an
-RX 9070 XT (FSR 4 from the game-folder copy, no extra Proton settings).
-Valve's own Proton and the Steam Deck were not tested with this download.
+Tested: Windows 11 (RTX 4070, FSR 3.1 via DX12) and Bazzite Linux (RX 9070 XT,
+GE-Proton 11-19: FSR 4.1.2 from the game-folder copy, no extra settings).
+On Linux OptiScaler 0.9.5 needs a current Proton for FSR 4: take the newest
+GE-Proton. Valve's own Proton and the Steam Deck were not tested with this
+download.
 
 WHICH UPSCALER YOU GET
 The game is DirectX 11. OptiScaler's choices for DX11 are:
