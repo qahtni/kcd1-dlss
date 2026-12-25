@@ -693,7 +693,6 @@ static UINT device_vendor(ID3D11Device *dev, WCHAR *desc, UINT desc_cap)
     return vendor;
 }
 
-static void hook_sampler_state(ID3D11Device *dev);
 static void hook_ctx(ID3D11DeviceContext *ctx); static void dcs_install(ID3D11DeviceContext *c); static void aa_pin_install(const char *src);
 /* ---- 0.8.1: environment block in the log, written once at the first device (support: which game build, which loader and
  * proxy dlls, which files next to the game, which GPUs, which mods). Read-only; nothing here changes the game. ---- */
@@ -836,7 +835,7 @@ static HRESULT WINAPI my_D3D11CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE dt, 
         if (vendor != 0x1414) {
             ID3D11DeviceContext *ic = NULL;   /* 0.6.5: hook the immediate context now, not at the first stretch: the frame tick in
                                                  OMSetRenderTargets applies the startup settings even when the game boots at native size */
-            hook_sampler_state(*dev);
+
             if (ctx && *ctx) { ic = *ctx; ID3D11DeviceContext_AddRef(ic); } else ID3D11Device_GetImmediateContext(*dev, &ic);
             if (ic) { hook_ctx(ic); if (g_mac) dcs_install(ic); ID3D11DeviceContext_Release(ic); }
         }
@@ -974,7 +973,6 @@ static void game_log(const char *line, int len)
 #define DLSS_FLAGS ((1 << 1) | (1 << 3) | (1 << 6))   /* MVLowRes | DepthInverted | AutoExposure; IsHDR off */
 
 typedef void (*PFN_Stretch)(BYTE *renderer, BYTE draw);
-static unsigned int g_css_biased, g_css_total;   /* sampler states created / given a mip bias */
 static PFN_Stretch g_orig_stretch;
 static BYTE *g_wh_base;
 
@@ -2296,7 +2294,7 @@ static void dlss_frame(BYTE *self)
                 g_dl.efail = 0;
                 if (g_dl.hold > 0) g_dl.hold--; else g_dl.reset = 0;   /* keep resetting ~0.5 s after a cut/load (stale history trace) */
                 if (g_dl.frames == 1000 || g_dl.frames == 20000) LOG(log_s("dlss: "); log_u(g_dl.frames); log_s(" frames upscaled so far, "); log_u((DWORD)g_dl.errs); log_s(" errors"));
-                if (g_dl.frames < 2) LOG(log_s("dlss: frame "); log_u(g_dl.frames); log_s(" evaluated and copied to the target; samplers so far "); log_u(g_css_total); log_s(" ("); log_u(g_css_biased); log_s(" biased), jitter "); log_i((int)(g_dl.jx * 1000)); log_s("/"); log_i((int)(g_dl.jy * 1000)); log_s(" mpx"));
+                if (g_dl.frames < 2) LOG(log_s("dlss: frame "); log_u(g_dl.frames); log_s(" evaluated and copied to the target; samplers with mip bias "); log_i(g_sc_n); log_s(", jitter "); log_i((int)(g_dl.jx * 1000)); log_s("/"); log_i((int)(g_dl.jy * 1000)); log_s(" mpx"));
             } else {
                 dl_fail("EvaluateFeature failed (result logged next)");
                 if (g_dl.errs <= 6) LOG(log_s("dlss: result "); log_x(r));
@@ -2332,12 +2330,8 @@ static void dlss_frame(BYTE *self)
  * "log2(RenderX/DisplayX) - 1.0 + epsilon" (never above plain log2), AMD FSR 2/3 "log2(render/display) - 1.0", Intel XeSS
  * "log2(input/target)" (more is optional). Default offset -1.0 (KCDDLSS.ini MipBiasOffset, console `mipbias <offset>`).
  * KCD has no mip bias of its own. 0.6.0: the bias is applied when the game BINDS samplers (context vtable hook, all stages)
- * from a cache of biased twins, so a live mode change re-biases everything at once; the CreateSamplerState hook only counts. */
-typedef HRESULT (STDMETHODCALLTYPE *PFN_CreateSamplerState)(ID3D11Device *, const D3D11_SAMPLER_DESC *, ID3D11SamplerState **);
-static PFN_CreateSamplerState g_real_css;
-static void **g_css_vtable;
+ * from a cache of biased twins, so a live mode change re-biases everything at once. */
 static float g_css_last_bias;
-#define MIP_EPSILON (-0.5f)
 
 static float log2f_approx(float x)   /* x > 0; exponent from the bits + series on the mantissa, error < 1e-4 */
 {
@@ -2497,6 +2491,7 @@ static void upscaler_probe(void)
     ID3D11Device_Release(dev);
 }
 static UINT mfx_size(UINT r, UINT n) { return r * 3 < n ? (n + 2) / 3 : r; }   /* Mac: MetalFX scales by 3.0 at most, 2560 / 853 is over it */
+static void aa_follow(int off);
 static void mode_apply(int mode, const char *src)
 {
     UINT nw = 0, nh = 0, rw = 0, rh = 0; char cmd[96], num[12]; const char *how = "factor table"; int i = 0, j;
@@ -2531,6 +2526,7 @@ static void mode_apply(int mode, const char *src)
     utoa_w(num, rh); for (j = 0; num[j]; j++) cmd[i++] = num[j];
     cmd[i] = 0;
     g_mode_rw = rw; g_mode_rh = rh; g_mode_nw = nw; g_mode_nh = nh;
+    aa_follow(mode == MODE_NATIVE || g_no_upscaler || g_dl.disabled || !g_cfg.dlss);
     LOGC(log_s("exec("); log_s(src); log_s("): mode "); log_s(MODE_NAMES[mode]); log_s(": native "); log_u(nw); log_s("x"); log_u(nh); log_s(" -> render "); log_u(rw); log_s("x"); log_u(rh); log_s(" ("); log_s(how); log_s(")"));
     exec_commands(cmd, src);
     if (!streq(src, "menu") || g_no_upscaler || g_dl.disabled) dlssmode_sync(mode);
@@ -2703,9 +2699,14 @@ static void *g_cv_aa; static void **g_aa_vt; static PFN_SetInt g_aa_orig_set; st
  * (0x181fbe3dc) then calls Set(int) through the vtable (our hook -> 0) but afterwards stores its own stale value into the renderer's
  * effective AA copy (0x18358fcc4) -> the cvar read 0 while the renderer ran SMAA 1TX. With the string/float/force entries pinned too the
  * value 2 never exists. */
+/* With the upscaling off the game keeps its own anti-aliasing (until 1.1.0 it stayed off there too: a jagged picture, and the game's
+ * Antialiasing setting did nothing). g_aa_want = what the profile or the settings page asked for last; g_aa_free = the game has it. */
+static int g_aa_want = -1, g_aa_free, g_aa_self;   /* g_aa_self: the set comes from the plugin, not from the player */
 static int aa_pinned(void *cv, int v, const char *how)
 {
-    if (cv != g_cv_aa || !g_cfg.prereq || v == 0) return 0;
+    if (cv != g_cv_aa || !g_cfg.prereq) return 0;
+    if (!g_aa_self) g_aa_want = v;
+    if (v == 0 || g_aa_free) return 0;
     if (g_aa_pin_logs++ < 5) LOG(log_s("pin: r_AntialiasingMode "); log_i(v); log_s(" requested via "); log_s(how); log_s(" (profile load / settings menu): kept at 0, DLSS replaces the AA"));
     return 1;
 }
@@ -2714,6 +2715,17 @@ static void my_cvar_set_int(void *cv, int v) { if (aa_pinned(cv, v, "Set(int)"))
 static void my_cvar_set_float(void *cv, float v) { if (aa_pinned(cv, (int)v, "Set(float)")) { g_aa_orig_set(cv, 0); return; } g_aa_orig_setf(cv, v); }
 static void my_cvar_set_str(void *cv, const char *v) { if (aa_pinned(cv, str_to_int(v), "Set(string)")) { g_aa_orig_set(cv, 0); return; } g_aa_orig_sets(cv, v); }
 static void my_cvar_force(void *cv, const char *v) { if (aa_pinned(cv, str_to_int(v), "ForceSet")) { g_aa_orig_force(cv, "0"); return; } g_aa_orig_force(cv, v); }
+static void aa_set(int v) { char num[12]; utoa_w(num, (unsigned)v); g_aa_self = 1; ((PFN_ForceSet)VT(g_cv_aa, 10))(g_cv_aa, num); g_aa_self = 0; }
+/* off = 1: nothing upscales or does DLAA now. Only at the start of a frame: in the middle of one the game's post AA has a render target
+ * on its stack that it takes down only while the mode is not 0 (BUG-1). */
+static void aa_follow(int off)
+{
+    int v;
+    if (!g_aa_vt || g_aa_vt == (void **)1 || !g_cfg.prereq || !g_bf_in || off == g_aa_free) return;
+    g_aa_free = off; v = !off ? 0 : g_aa_want > 0 ? g_aa_want : 0;
+    if (cvar_int(g_cv_aa) != v) aa_set(v);
+    LOG(log_s(off ? "aa: no DLSS: the game's own anti-aliasing is back, r_AntialiasingMode " : "aa: DLSS does the anti-aliasing, r_AntialiasingMode "); log_i(cvar_int(g_cv_aa)));
+}
 static void aa_pin_install(const char *src)
 {
     void **vt; DWORD old, tmp; int was;
@@ -2728,12 +2740,12 @@ static void aa_pin_install(const char *src)
     vt[7] = (void *)my_cvar_set_int; vt[8] = (void *)my_cvar_set_float; vt[9] = (void *)my_cvar_set_str; vt[10] = (void *)my_cvar_force;
     VirtualProtect(&vt[7], 4 * sizeof(void *), old, &tmp);
     g_aa_vt = vt;
-    was = cvar_int(g_cv_aa);
-    if (was != 0) ((PFN_ForceSet)VT(g_cv_aa, 10))(g_cv_aa, "0");
+    was = cvar_int(g_cv_aa); g_aa_want = was; g_aa_free = g_cfg.mode == MODE_NATIVE;
+    if (was != 0 && !g_aa_free) aa_set(0);
     LOG(log_s("pin("); log_s(src); log_s("): r_AntialiasingMode was "); log_i(was); log_s(", now "); log_i(cvar_int(g_cv_aa));
         log_s("; Set/ForceSet of its cvar class hooked: the value stays 0 (no live AA switch at startup or on a settings Apply); renderer AA copy "); log_i(WH(A_AA_MODE) ? *(int *)WH(A_AA_MODE) : -1));
 }
-#define PREREQ_CMDS "r_FullscreenNativeRes 1; r_AntialiasingMode 0; r_MotionVectors 1; r_MotionBlurGBufferVelocity 1"   /* 0.6.8: MaxViewDist left at the game's 32 m (user) */
+#define PREREQ_CMDS "r_FullscreenNativeRes 1; r_MotionVectors 1; r_MotionBlurGBufferVelocity 1"   /* 0.6.8: MaxViewDist left at the game's 32 m (user) */
 /* 0.6.8: switching r_FullscreenNativeRes 0 -> 1 live in exclusive fullscreen left the screen black until the user alt-tabbed (the
  * focus loss/regain resets the swap chain; run060). If the stretch keeps failing after that switch, the plugin does the same:
  * minimize + restore its own window once. */
@@ -2832,6 +2844,7 @@ static void prereq_apply(const char *src)
     char buf[256]; int i; void *cv;
     if (g_cfg.prereq && !g_startup_done) { cv = cvar_find("r_FullscreenNativeRes"); if (cv && cvar_int(cv) == 0) g_flipped = 1; }
     if (g_cfg.prereq) { for (i = 0; PREREQ_CMDS[i] && i < 255; i++) buf[i] = PREREQ_CMDS[i]; buf[i] = 0; exec_commands(buf, src); }
+    if (g_cfg.prereq && !g_aa_free) { cv = cvar_find("r_AntialiasingMode"); if (cv && cvar_int(cv) != 0) { g_aa_self = 1; ((PFN_ForceSet)VT(cv, 10))(cv, "0"); g_aa_self = 0; LOG(log_s("exec("); log_s(src); log_s("): r_AntialiasingMode now "); log_i(cvar_int(cv))); } }
     if (g_cfg.gifull) gi_apply(src);
 }
 static void gi_set(int on, const char *src)
@@ -2887,7 +2900,7 @@ static void watchdog(void)
     static DWORD last_fix; static int fixes; DWORD now = GetTickCount(); void *cv; int bad = 0, badmode = 0;
     if (!g_startup_done || (int)(now - last_fix) < 3000) return;   /* 0.7.1: no fix limit (every menu Apply puts the values back), logs thinned */
     if (g_cfg.prereq) {
-        cv = cvar_find("r_AntialiasingMode"); if (cv && cvar_int(cv) != 0) bad = 1;
+        cv = cvar_find("r_AntialiasingMode"); if (cv && cvar_int(cv) != 0 && !g_aa_free) bad = 1;
         cv = cvar_find("r_FullscreenNativeRes"); if (cv && cvar_int(cv) != 1) bad = 1;
     }
     if (g_cfg.gifull && (!gi_check() || !gi_cone_ok())) bad = 1;
@@ -3050,12 +3063,6 @@ static float mip_bias_now(void)
     return log2f_approx((float)rw / (float)nw) + g_cfg.mipoff;
 }
 
-static HRESULT STDMETHODCALLTYPE my_CreateSamplerState(ID3D11Device *dev, const D3D11_SAMPLER_DESC *desc, ID3D11SamplerState **out)
-{
-    g_css_total++;   /* 0.6.0: samplers are created unbiased; the bias is applied at bind time (sampler cache below) */
-    return g_real_css(dev, desc, out);
-}
-
 /* ---- sampler cache: one biased twin per game sampler, re-made when the bias changes. Draws into a native-sized render
  * target (everything after the upscale: UI, final composite) keep the original samplers (vendors: do not bias UI/post
  * samplers). The game's own state cache compares its own pointers, so the swap is invisible to it; our state restore
@@ -3090,15 +3097,9 @@ static ID3D11SamplerState *sc_get(ID3D11DeviceContext *ctx, ID3D11SamplerState *
     if (d.MipLODBias > 15.99f) d.MipLODBias = 15.99f;
     ID3D11DeviceContext_GetDevice(ctx, &dev);
     if (!dev) return s;
-    {   /* 0.7.5 (BUG-2): with ReShade the game's device is a proxy whose vtable we hooked (g_real_css = the proxy's CreateSamplerState),
-         * but a context hooked later (the real one, from dlss_frame) reports the REAL device here: calling the proxy's function on it crashed
-         * at the first upscaled frame. Use the device's own vtable entry, skipping our hook when it is ours (the twin is counted once). */
-        void **dvt = *(void ***)dev;
-        hr = (g_real_css && dvt[23] == (void *)my_CreateSamplerState) ? g_real_css(dev, &d, &b) : ((PFN_CreateSamplerState)dvt[23])(dev, &d, &b);
-    }
+    hr = ID3D11Device_CreateSamplerState(dev, &d, &b);   /* the device of this context: with ReShade there is a real one and a proxy (BUG-2) */
     REL(dev);
     if (FAILED(hr) || !b) return s;
-    g_css_biased++;
     if (i < g_sc_n) { REL(g_sc[i].biased); g_sc[i].biased = b; g_sc[i].bias = bias; return b; }
     if (g_sc_n >= SC_MAX) { REL(b); return s; }
     IUnknown_AddRef((IUnknown *)s);   /* keep the original alive so its pointer is never reused for another sampler */
@@ -3234,22 +3235,13 @@ static void hook_ctx(ID3D11DeviceContext *ctx)
 
 #include "mac_dcs.h"   /* a function DXMT before 0.81 lacks and the Steam overlay needs */
 
-static void hook_sampler_state(ID3D11Device *dev)
-{
-    void **vt = *(void ***)dev; DWORD old, tmp;
-    if (!vt || g_css_vtable == vt) return;
-    if (g_css_vtable) { LOG(log_s("second device vtable "); log_x((ULONG_PTR)vt); log_s(": mip bias hook not installed there")); return; }
-    if (vt[23] == (void *)my_CreateSamplerState) { g_css_vtable = vt; return; }
-    if (!VirtualProtect(&vt[23], sizeof(void *), PAGE_READWRITE, &old)) { LOG(log_s(g_mac ? "mac: device vtable not writable: samplers get the mip bias when the game binds them" : "cannot write the device vtable: no mip bias")); return; }
-    g_real_css = (PFN_CreateSamplerState)vt[23];
-    vt[23] = (void *)my_CreateSamplerState;
-    VirtualProtect(&vt[23], sizeof(void *), old, &tmp);
-    g_css_vtable = vt;
-    LOG(log_s("CreateSamplerState hooked (device vtable "); log_x((ULONG_PTR)vt); log_s("): mip bias active once the sizes are known"));
-}
-
 /* DLSS does not run in this frame: no mip bias, and the last jitter offset must not stay in the picture (the game's own zeroing is patched out) */
-static void upscale_off(BYTE *self) { g_sc_bias = 0; *(float *)(self + R_JITTER_X) = 0; *(float *)(self + R_JITTER_Y) = 0; g_dl.jx = g_dl.jy = 0; }
+static void upscale_off(BYTE *self)
+{
+    g_sc_bias = 0;
+    if (g_dl.jx != 0 || g_dl.jy != 0 || !WH(A_AA_MODE) || *(int *)WH(A_AA_MODE) == 0) { *(float *)(self + R_JITTER_X) = 0; *(float *)(self + R_JITTER_Y) = 0; }   /* else it is the jitter of the game's own temporal AA */
+    g_dl.jx = g_dl.jy = 0;
+}
 static void hook_stretch(BYTE *self, BYTE draw)
 {
     UINT rw, rh, nw, nh; int eq; static DWORD t_ne;
