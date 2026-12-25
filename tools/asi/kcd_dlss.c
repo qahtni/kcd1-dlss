@@ -1964,7 +1964,7 @@ static int cam_cut(const float *V, const float *P, const float *d, float dt)   /
            || z > 1.25f || z < 0.8f;                              /* another lens on the same axis */
     for (k = 0; k < 3; k++) { g_cam_v[1][k] = cut ? 0 : g_cam_v[0][k]; g_cam_v[0][k] = cut ? 0 : d[k] / dt; }
     g_cam_skip = cut;
-    if (DBG && cut) { static unsigned n; if (++n <= 200) LOG(log_s("mv: camera cut "); log_u(n); log_s(": step "); log_i((int)(s2 * 100)); log_s(" unexplained "); log_i((int)(m2 * 100)); log_s(" (m2 x100), turn cos x1000 "); log_i((int)(turn * 1000));
+    if (cut) { static unsigned n; if (++n <= (DBG ? 200 : 6)) LOG(log_s("mv: camera cut "); log_u(n); log_s(": step "); log_i((int)(s2 * 100)); log_s(" unexplained "); log_i((int)(m2 * 100)); log_s(" (m2 x100), turn cos x1000 "); log_i((int)(turn * 1000));
                                           log_s(", zoom x1000 "); log_i((int)(z * 1000)); log_s(", ms "); log_i((int)(dt * 1000)); log_s(", frame "); log_u(g_dl.frames)); }
     return cut;
 }
@@ -2666,6 +2666,15 @@ static UINT mfx_size(UINT r, UINT n) { return r * 3 < n ? (n + 2) / 3 : r; }   /
 static void aa_follow(int off);
 static BOOL CALLBACK own_wnd_cb(HWND h, LPARAM lp) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); if (pid == GetCurrentProcessId() && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) { *(HWND *)lp = h; return FALSE; } return TRUE; }
 /* the desktop size of the monitor the game's window is on. 0: not known, or (sure = 1) several monitors and no window yet */
+static int desk_size(int *w, int *h, int sure);
+/* A plain window: the game takes r_Width x r_Height as its size, so a render size there made the window shrink (until 1.1.0 DLSS never ran in one).
+ * With r_NativeWidth x r_NativeHeight set the window keeps that size and the picture is scaled up to it, as in fullscreen. */
+static UINT g_win_w, g_win_h;   /* what we have set there, 0 = nothing */
+static int in_window(void)
+{
+    static void *fs, *bl; static int n; if (!n) { fs = cvar_find("r_Fullscreen"); bl = cvar_find("r_FullscreenWindow"); n = fs != NULL; }
+    return fs && !cvar_int(fs) && !(bl && cvar_int(bl));
+}
 static int desk_size(int *w, int *h, int sure)
 {
     HWND wnd = NULL; MONITORINFOEXW mi; DEVMODEW dm; const WCHAR *dev = NULL;
@@ -2692,7 +2701,7 @@ static int auto_mode(void)
 static void mode_apply(int mode, const char *src)
 {
     int ups, keep = 0, dw = 0, dh = 0;
-    UINT nw = 0, nh = 0, rw = 0, rh = 0; char cmd[96], num[12]; const char *how = "factor table"; int i = 0, j;
+    UINT nw = 0, nh = 0, rw = 0, rh = 0; char cmd[160], num[12]; const char *how = "factor table"; int i = 0, j;
     static const float factor[MODE_LAST + 1] = { 2.0f, 1.72f, 1.5f, 3.0f, 1.0f / 0.83f, 1.0f, 1.0f };   /* UltraQuality (0.7.4, user): 83 % render scale, DLSS AA with the least upscaling */
     if (mode < -1 || mode > MODE_LAST) { LOG(log_s("exec("); log_s(src); log_s("): mode: use Native, DLAA, UltraQuality, Quality, Balanced, Performance, UltraPerformance or Auto")); return; }
     if (mode == -1) { mode = auto_mode(); LOGC(log_s("mode Auto: "); log_s(MODE_NAMES[mode]); log_s(" for this screen (choose another in Settings > Graphics > Advanced)")); }
@@ -2726,6 +2735,18 @@ static void mode_apply(int mode, const char *src)
         if (g_mac) { rw = mfx_size(rw, nw); rh = mfx_size(rh, nh); }
     }
     if (g_dl.feature && (mode == MODE_NATIVE || g_dl.quality != mode_quality(mode))) dl_drop_feature();   /* same render size, other quality value: re-create */
+    {
+        UINT ow = 0, oh = 0; if (ups && in_window()) { ow = nw; oh = nh; }
+        if (ow != g_win_w || oh != g_win_h) {
+            for (j = 0; "r_NativeWidth "[j]; j++) cmd[i++] = "r_NativeWidth "[j];
+            utoa_w(num, ow); for (j = 0; num[j]; j++) cmd[i++] = num[j];
+            for (j = 0; "; r_NativeHeight "[j]; j++) cmd[i++] = "; r_NativeHeight "[j];
+            utoa_w(num, oh); for (j = 0; num[j]; j++) cmd[i++] = num[j];
+            cmd[i++] = ';'; cmd[i++] = ' ';
+            if (keep) { cmd[i] = 0; exec_commands(cmd, src); }
+            g_win_w = ow; g_win_h = oh;
+        }
+    }
     for (j = 0; "r_Width "[j]; j++) cmd[i++] = "r_Width "[j];
     utoa_w(num, rw); for (j = 0; num[j]; j++) cmd[i++] = num[j];
     for (j = 0; "; r_Height "[j]; j++) cmd[i++] = "; r_Height "[j];
@@ -3170,12 +3191,12 @@ static void watchdog_fast(void)
         if (g_cfg.prereq && fs != 1) kind = 1;                                                  /* r_FullscreenNativeRes put back */
         else if (g_true_nw && ow && (ow != g_true_nw || oh != g_true_nh)) kind = 2;              /* output size followed r_Width */
         else return;
-    } else if (g_true_nw && ow >= w && oh >= h && ow == g_true_nw && oh == g_true_nh) {
+    } else if (g_true_nw && ow >= w && oh >= h && ow == g_true_nw && oh == g_true_nh && !(ow == g_win_w && oh == g_win_h && (w != ow || h != oh))) {
         kind = 4;                                                                                 /* 0.8.2: a "1280x720 > 1080p" entry: the output (r_NativeWidth) is unchanged */
     } else if (g_true_nw && (w != g_true_nw || h != g_true_nh) && w >= 640 && h >= 480 && w <= 16384 && h <= 16384) {
         kind = 3; if ((int)w != g_own_w || (int)h != g_own_h) g_own_w = g_own_h = g_own_sure = 0;   /* the settings page writes the old size again at every Confirm */
         g_true_nw = w; g_true_nh = h;                                                   /* a real resolution change */
-        if (ow >= w && oh >= h && ow <= 16384 && oh <= 16384) { g_true_nw = ow; g_true_nh = oh; }   /* 0.8.2: the entry carries its own output size */
+        if (ow >= w && oh >= h && ow <= 16384 && oh <= 16384 && !(ow == g_win_w && oh == g_win_h)) { g_true_nw = ow; g_true_nh = oh; }   /* 0.8.2: the entry carries its own output size */
     } else kind = 4;                                                                             /* r_Width = output size again */
     if ((int)(now - win_t0) > 10000) { win_t0 = now; win_n = 0; }
     if (++win_n > 20) { hold_until = now + 10000; LOG(log_s("watchdog: 20 fixes in 10 s, something fights back: pausing for 10 s")); return; }
@@ -3247,6 +3268,35 @@ static void cmdfile_poll(void)
 /* 0.6.5 frame tick: called from the OMSetRenderTargets hook (render thread, hundreds of times a frame, so every 64th call and at
  * most twice a second). Startup settings 6 s after the first bind if the stretch path has not run them (native boot: no stretch,
  * no dlss_frame), then the command file and the watchdog. */
+/* window <-> fullscreen in the running game: another output size. And into fullscreen the screen can stay on the last picture while the game runs on
+ * (seen on Windows 11, 1.2.0 tests, also with DLSS off): minimize and restore brings it back, as after the switch at the start. */
+static void kick(DWORD now, const char *why)
+{
+    HANDLE th;
+    g_wnd = NULL; EnumWindows(find_wnd_cb, (LPARAM)GetCurrentProcessId());
+    if (!g_wnd) { g_kicked = 2; LOG(log_s("display: "); log_s(why); log_s(", but no window found for the kick")); return; }
+    g_kicked = 1; g_kick_time = now;
+    PostMessageW(g_wnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    LOG(log_s("display: "); log_s(why); log_s(": minimize/restore kick (swap chain reset)"));
+    th = CreateThread(NULL, 0, kick_thread, NULL, 0, NULL);
+    if (th) CloseHandle(th); else { Sleep(400); PostMessageW(g_wnd, WM_SYSCOMMAND, SC_RESTORE, 0); g_kicked = 2; }
+}
+static void window_follow(DWORD now)
+{
+    static int last = -1; static DWORD due; int v = in_window();
+    if (last >= 0 && v != last) {
+        LOG(log_s("display: now "); log_s(v ? "a window" : "fullscreen"));
+        due = v || g_cfg.fg ? 0 : (now + 1200) | 1;   /* frame generation shows fullscreen as a borderless window */
+        if (g_mode_ups || g_win_w) {
+            void *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height"); UINT w = cw ? (UINT)cvar_int(cw) : 0, h = ch ? (UINT)cvar_int(ch) : 0;
+            if (!v) g_true_nw = g_true_nh = 0;        /* fullscreen: the desktop size */
+            else if ((w != g_mode_rw || h != g_mode_rh) && w >= 640 && h >= 480) { g_true_nw = w; g_true_nh = h; }   /* the size picked with it */
+            mode_apply(g_cfg.mode, "window");
+        }
+    }
+    last = v;
+    if (due && (int)(now - due) >= 0) { due = 0; if (!in_window()) { HWND f = GetForegroundWindow(); DWORD pid = 0; if (f) GetWindowThreadProcessId(f, &pid); if (pid == GetCurrentProcessId()) kick(now, "into fullscreen"); } }
+}
 static void frame_tick(void)
 {
     static unsigned calls; static DWORD t0, last; DWORD now;
@@ -3256,6 +3306,7 @@ static void frame_tick(void)
     if (!t0) { t0 = now; return; }
     res_probe("tick", 0);
     if (!g_bf_on && g_reapply) { g_reapply = 0; mode_apply(g_cfg.mode, "resize"); }   /* else hook_beginframe does it */
+    if (g_wh_base && g_startup_done) window_follow(now);
     if (g_wh_base) watchdog_fast();
     if ((int)(now - last) < 500) return;
     last = now;
@@ -3263,14 +3314,7 @@ static void frame_tick(void)
     if (!g_aa_vt) aa_pin_install("tick");
     if (!g_startup_done && (int)(now - t0) >= (g_tick_ctx ? 6000 : 20000)) cvars_exec_once();   /* the context names the adapter the renderer draws on */
     if (g_startup_done && g_flipped && !g_kicked && g_dl.errs >= 3 && g_dl.frames == 0 && (int)(now - g_flip_time) > 1500 && (int)(now - g_flip_time) < 15000)   /* only for the switch at the start, not when DLSS is turned on later */ {
-        g_wnd = NULL; EnumWindows(find_wnd_cb, (LPARAM)GetCurrentProcessId());
-        if (g_wnd) {
-            HANDLE th; g_kicked = 1; g_kick_time = now;
-            PostMessageW(g_wnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-            LOG(log_s("display: stretch failing after the native-res switch: minimize/restore kick (swap chain reset)"));
-            th = CreateThread(NULL, 0, kick_thread, NULL, 0, NULL);
-            if (th) CloseHandle(th); else { Sleep(400); PostMessageW(g_wnd, WM_SYSCOMMAND, SC_RESTORE, 0); g_kicked = 2; }
-        } else { g_kicked = 2; LOG(log_s("display: stretch failing after the native-res switch, but no window found for the kick")); }
+        kick(now, "stretch failing after the native-res switch");
     }
     if (g_startup_done) {
         if (g_fx_pending && fx_scan()) { g_fx_pending = 0; LOG(log_s("exec(init): post effects ready now")); fx_set("WaterRipples", 2, "init"); if (g_cfg.exec[0]) exec_commands(g_cfg.exec, "ini"); }
@@ -3671,27 +3715,6 @@ static int size_change_due(void)   /* the game compares these in RT_BeginFrame a
     for (i = 0; i < 6; i++) { int v = cvar_int(cv[i]); if (v != last[i]) { last[i] = v; ch = 1; } }
     return ch;
 }
-#include "nvapi_fix.h"
-/* Once the renderer has long been running: start the library the way every one of the game's own calls does. If that fails it fails for the whole
- * session, and the game may remember it. If it works (NVIDIA) only its counter goes back, as in the game's callers. */
-static int nv_check(const NvApi *n)
-{
-    void *h = NULL; int r;
-    if (*n->gone) return 0;
-    r = ((int (*)(void **))(void *)n->init)(&h);
-    if (r == 0 || r == -14) { --*n->uses; return 0; }
-    if (*n->gone) return 0;
-    *n->gone = 1; return r;
-}
-static void nv_tick(void)   /* render thread, every frame */
-{
-    static unsigned n; NvApi a; int r;
-    if (++n != 300 && n != 3000) return;
-    if (!g_wh_base || !nv_find(g_wh_base, &a)) { if (n == 300) LOG(log_s("nvapi: not found in this version of the game")); return; }
-    r = nv_check(&a);
-    if (r) LOG(log_s("nvapi: the NVIDIA library does not work here (result "); log_i(r); log_s("): the game stops looking for it at every draw"));
-    else if (n == 300) LOG(log_s(*a.gone ? "nvapi: none, the game knows" : "nvapi: works"));
-}
 static void hook_beginframe(BYTE *self)
 {
     static ID3D11DeviceContext *ctx_keep; ID3D11ShaderResourceView *dsrv;
@@ -3711,8 +3734,8 @@ static void hook_beginframe(BYTE *self)
             REL(dsrv);
         }
         if (g_reapply) { g_reapply = 0; mode_apply(g_cfg.mode, "resize"); }
-        frame_tick(); info_tick(); nv_tick();
-        if (g_dl.feature && size_change_due()) g_dl_stale = 1;
+        frame_tick(); info_tick();
+        if (size_change_due() && g_dl.feature) g_dl_stale = 1;   /* always ask: it compares with the last call */
         if (g_dl_stale && ctx_keep && g_dl.dev) {   /* free the feature before the game's own code below resizes the targets */
             ID3D11Device *dev = NULL; ID3D11DeviceContext_GetDevice(ctx_keep, &dev);
             if (dev) { if (dev == g_dl.dev) dl_retire(dev, ctx_keep); ID3D11Device_Release(dev); }
@@ -4029,6 +4052,24 @@ static void profile_res_install(BYTE *base)
     LOG(log_s("profile: settings Load/Save hooked: the game's saved resolution stays the output size, not the DLSS render size"));
 }
 
+#include "nvapi_fix.h"
+static NvApi g_nv; static HMODULE (WINAPI *g_real_gmh)(LPCSTR);
+static HMODULE WINAPI my_GetModuleHandleA(LPCSTR name)
+{
+    static int told; HMODULE h = g_real_gmh(name);
+    if (h || !name || name != g_nv.name || !*g_nv.module) return h;
+    if (!told) { told = 1; LOG(log_s("nvapi: started under another file name (OptiScaler): the game gets the running library instead of loading it again at every call")); }
+    return (HMODULE)*g_nv.module;
+}
+static void nvapi_install(BYTE *base)
+{
+    DWORD old, tmp;
+    if (!nv_find(base, &g_nv) || !streq(g_nv.name, "nvapi64.dll")) { LOG(log_s("nvapi: not found in this version of the game: nothing changed")); return; }
+    if (!VirtualProtect(g_nv.slot, 8, PAGE_READWRITE, &old)) return;
+    g_real_gmh = (HMODULE (WINAPI *)(LPCSTR))*g_nv.slot; *g_nv.slot = (void *)my_GetModuleHandleA;
+    VirtualProtect(g_nv.slot, 8, old, &tmp);
+}
+
 static void hook_whgame(BYTE *base)
 {
     IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base; IMAGE_NT_HEADERS64 *nt; IMAGE_DATA_DIRECTORY *dir; IMAGE_IMPORT_DESCRIPTOR *imp;
@@ -4042,6 +4083,7 @@ static void hook_whgame(BYTE *base)
     addr_init(base);
     grass_patch(base);
     sharpen_patch(base);
+    nvapi_install(base);
     dlss_install(base);
     if (!g_orig_stretch) { g_no_upscaler = 1; g_dl.why = "this version of the game is not supported"; }   /* no place to upscale: the game must keep its full size and its anti-aliasing */
     menu_xml_install(base);

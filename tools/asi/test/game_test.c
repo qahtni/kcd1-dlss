@@ -136,13 +136,13 @@ static void test_page(void)
 static float t_view[16], t_projm[16];
 static void cam_ride(float speed, float dt, int n) { float d[3] = { 0 }; int k; for (k = 0; k < 16; k++) g_prev_view[k] = t_view[k] = k % 5 == 0; memset(t_projm, 0, 64); t_projm[5] = 1.7f; memcpy(g_prev_proj, t_projm, 64); cam_cut(t_view, t_projm, NULL, dt); d[0] = speed * dt; while (n--) EQ(cam_cut(t_view, t_projm, d, dt), 0); }
 static int cam_step(float x, float y, float z, float dt) { float d[3]; d[0] = x; d[1] = y; d[2] = z; return cam_cut(t_view, t_projm, d, dt); }
-static int nv_r, nv_calls, nv_uses; static BYTE nv_gone;
-static int nv_init(void **h) { (void)h; nv_calls++; if (nv_r == 0 || nv_r == -14) nv_uses++; return nv_r; }
+static int nv_calls; static HMODULE WINAPI nv_none(LPCSTR n) { (void)n; nv_calls++; return NULL; }
+static HMODULE WINAPI nv_some(LPCSTR n) { (void)n; return (HMODULE)(ULONG_PTR)0x1000; }
 static void t_nvapi(void)
 {
-    NvApi a = { (BYTE *)(void *)nv_init, &nv_gone, &nv_uses };
-    nv_r = 0; EQ(nv_check(&a), 0); EQ(nv_uses, 0); EQ(nv_gone, 0); nv_r = -14; EQ(nv_check(&a), 0); EQ(nv_uses, 0); EQ(nv_gone, 0);   /* NVIDIA: nothing changes */
-    nv_r = -1; EQ(nv_check(&a), -1); EQ(nv_uses, 0); EQ(nv_gone, 1); nv_calls = 0; EQ(nv_check(&a), 0); EQ(nv_calls, 0);                 /* OptiScaler on AMD */
+    static const char nm[] = "nvapi64.dll", other[] = "nvapi64.dll "; void *m = NULL; g_nv.name = nm; g_nv.module = &m; g_real_gmh = nv_none;
+    EQ(my_GetModuleHandleA(nm) == NULL, 1); m = (void *)(ULONG_PTR)0x2000; EQ(my_GetModuleHandleA(nm) == (HMODULE)m, 1); EQ(my_GetModuleHandleA(other) == NULL, 1); EQ(my_GetModuleHandleA(NULL) == NULL, 1);
+    g_real_gmh = nv_some; EQ(my_GetModuleHandleA(nm) == (HMODULE)(ULONG_PTR)0x1000, 1);   /* NVIDIA: the real answer */
 }
 static void t_cuts(void)
 {
