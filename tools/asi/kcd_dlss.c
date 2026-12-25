@@ -974,6 +974,7 @@ static void game_log(const char *line, int len)
 #define R_NATIVE_W 0xeaa4
 #define R_NATIVE_H 0xeaa8
 #define R_SUPERSAMPLE 0xeab4
+#define R_CUT 0xd594         /* u8, frames left of a camera cut: the game counts it down once a frame */
 #define R_SWAPCHAIN 0x28f40   /* IDXGISwapChain *, the renderer's Present (vtable +0xa98) calls slot 8 on it */
 #define DLSS_FLAGS ((1 << 1) | (1 << 3) | (1 << 6))   /* MVLowRes | DepthInverted | AutoExposure; IsHDR off */
 
@@ -3803,8 +3804,19 @@ static int size_change_due(void)   /* the game compares these in RT_BeginFrame a
     for (i = 0; i < 6; i++) { int v = cvar_int(cv[i]); if (v != last[i]) { last[i] = v; ch = 1; } }
     return ch;
 }
+/* 1.2.1 (BUG-15): a mode switch in the pause menu made the picture white until the game went on. New targets start with an empty exposure
+ * texture, and the game moves the exposure by 1 - exp(-dt * speed), which is 0 while it is paused. While R_CUT is above 0 it takes the
+ * new exposure at once (WHGame 0x18029b9ee), as after a camera cut. */
+#define EXPOSURE_FRAMES 8
+static void exposure_snap(BYTE *r, int due)
+{
+    static UINT w, h; static int left; UINT nw = *(UINT *)(r + R_RENDER_W), nh = *(UINT *)(r + R_RENDER_H);
+    if (due || nw != w || nh != h) { w = nw; h = nh; left = EXPOSURE_FRAMES; }
+    if (left && r[R_CUT] <= 8) { left--; if (r[R_CUT] < 2) r[R_CUT] = 2; }   /* 2: still above 0 after the count-down; over 8 = not the counter we know */
+}
 static void hook_beginframe(BYTE *self)
 {
+    int due = 0;
     static ID3D11DeviceContext *ctx_keep; ID3D11ShaderResourceView *dsrv;
     if (self == WH(A_RENDERER)) {
         g_bf_in = 1; g_post_up = 0; g_renderer = self;
@@ -3823,7 +3835,7 @@ static void hook_beginframe(BYTE *self)
         }
         if (g_reapply) { g_reapply = 0; mode_apply(g_cfg.mode, "resize"); }
         frame_tick(); info_tick();
-        if (size_change_due() && g_dl.feature) g_dl_stale = 1;   /* always ask: it compares with the last call */
+        due = size_change_due(); if (due && g_dl.feature) g_dl_stale = 1;   /* always ask: it compares with the last call */
         if (g_dl_stale && ctx_keep && g_dl.dev) {   /* free the feature before the game's own code below resizes the targets */
             ID3D11Device *dev = NULL; ID3D11DeviceContext_GetDevice(ctx_keep, &dev);
             if (dev) { if (dev == g_dl.dev) dl_retire(dev, ctx_keep); ID3D11Device_Release(dev); }
@@ -3836,6 +3848,7 @@ static void hook_beginframe(BYTE *self)
 #else
     g_orig_beginframe(self);
 #endif
+    if (self == WH(A_RENDERER)) exposure_snap(self, due);
 }
 static void beginframe_install(BYTE **slot)
 {

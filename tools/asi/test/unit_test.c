@@ -94,6 +94,15 @@ void unit_entry(void)
     c = "invfix 1"; for (i = 0; c[i]; i++) cmd[i] = c[i]; cmd[i] = 0; exec_commands(cmd, "test"); T(g_cfg.invfix == 0);
     /* no game DLL resolved: every address is "missing" and the accessors say so */
     T(WH(A_RENDERER) == NULL); T(cvar_find("r_Width") == NULL);
+    /* BUG-15: after a change of the render size the game's camera-cut counter stays above 0 for some frames, then it is left alone */
+    { BYTE *r = VirtualAlloc(NULL, 0x30000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); int f, before = 0, after = 0, k;
+      if (r) for (k = 0; k < 3; k++) {   /* k 0: first frame of the game, 1: new size, 2: same size, but the game rebuilt its targets */
+          *(UINT *)(r + R_RENDER_W) = k ? 1920 : 2258; *(UINT *)(r + R_RENDER_H) = k ? 1080 : 1270; before = after = 0;
+          for (f = 0; f < 60; f++) { exposure_snap(r, k == 2 && !f); before += r[R_CUT] > 0; if (r[R_CUT]) r[R_CUT]--; after += r[R_CUT] > 0; }
+          T(before >= EXPOSURE_FRAMES && before <= EXPOSURE_FRAMES + 1); T(after == EXPOSURE_FRAMES); T(r[R_CUT] == 0);
+      }
+      if (r) { r[R_CUT] = 200; exposure_snap(r, 1); T(r[R_CUT] == 200); r[R_CUT] = 0; exposure_snap(r, 0); T(r[R_CUT] == 2);   /* not a counter: hands off */
+               r[R_CUT] = 4; exposure_snap(r, 0); T(r[R_CUT] == 4); VirtualFree(r, 0, MEM_RELEASE); } T(r != NULL); }
     /* every shader the plugin compiles at run time */
     dc = LoadLibraryW(L"d3dcompiler_47.dll"); compile = dc ? (PFN_D3DCompile)(void *)GetProcAddress(dc, "D3DCompile") : NULL;
     T(compile != NULL);
