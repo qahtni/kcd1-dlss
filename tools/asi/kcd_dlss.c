@@ -2491,7 +2491,7 @@ static void dlss_frame(BYTE *self)
             p_set_f(p, "DLSS.Exposure.Scale", 1.0f); p_set_f(p, "DLSS.Pre.Exposure", 1.0f);
             ctx_save(ctx, &st);
             hdr = uav_format(cd.Format) == DXGI_FORMAT_R16G16B16A16_FLOAT;
-            if (hdr) { ID3D11Resource *f = hdr_fold(dev, ctx, csrv, rw, rh); if (f) p_set_res(p, "Color", f); else hdr = 0; }
+            if (hdr) { ID3D11Resource *f = hdr_fold(dev, ctx, csrv, rw, rh); if (f) { p_set_res(p, "Color", f); hold_input(f); } else hdr = 0; }
             g_dl.hdr = hdr;
             { float vpc[16], vpp[16], M[16]; UINT vw = 0, vh = 0; ID3D11ShaderResourceView *vsrv = g_cfg.objectmv ? velocity_view(&vw, &vh) : NULL;
               if (vsrv && (vw != rw || vh != rh) && g_dl.frames < 2) LOG(log_s("velocity: buffer "); log_u(vw); log_s("x"); log_u(vh); log_s(" differs from the render size: sampled by uv"));
