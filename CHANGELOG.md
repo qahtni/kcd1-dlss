@@ -2,8 +2,9 @@
 
 ## 2.0 (2026-12-26)
 
-The finished version. The plugin does the same as 1.2.1.
+The finished version.
 
+- Sparkling highlights in the blurred background of conversations and menus are calmer. The game blurs the small picture before it is upscaled and turned every one-pixel glint into a glowing dot. `StableBlur = 0` in `KCDDLSS.ini` turns this off.
 - OptiScaler download: OptiScaler 0.9.5 instead of 0.9.4, with FSR 4.1.2. FSR 4 now also runs on Radeon RX 6000 cards and newer Ryzen graphics, and a memory leak in DirectX 11 games is fixed. The installers replace 0.9.4 and keep `OptiScaler.ini`; an OptiScaler of your own stays.
 
 ## 1.2.1 (2026-12-26)

@@ -56,8 +56,8 @@ static WCHAR g_dir[MAX_PATH + 8];          /* folder of the plugin (Bin\Win64), 
 /* KCDDLSS.ini next to the plugin: Key = Value per line. Defaults below. */
 /* mode: -1 Auto (the game's resolution decides), else the NGX PerfQuality value (0 Performance, 1 Balanced, 2 Quality, 3 UltraPerformance, 4 UltraQuality [0.7.4: 0.83 render scale, factor table only], 5 Native = off, 6 DLAA [1.0.0: DLSS at the output size, created as PerfQuality 5]);
  * preset: 0 Transformer, 1 CNN, 2 Default, 3 one letter (preset_val) for every mode; mipoff: added to log2(render/native) (NVIDIA/AMD -1.0, Intel 0) */
-static struct { int mipbias, objectmv, probe, jitter, velpatch, dlss, mode, preset, preset_val, showinfo, prereq, gifull, menurows, saveres, invfix, deckdone, fg, fgml, fgtype; float sharpness, mipoff; char exec[512]; WCHAR ngxdll[64]; }
-    g_cfg = { .mipbias = 1, .objectmv = 1, .probe = 1, .jitter = 1, .velpatch = 1, .dlss = 1, .mode = -1, .prereq = 1, .gifull = 1, .menurows = 1, .saveres = 1, .invfix = 1, .mipoff = -1.0f };
+static struct { int mipbias, objectmv, probe, jitter, velpatch, dlss, mode, preset, preset_val, showinfo, prereq, gifull, menurows, saveres, invfix, deckdone, fg, fgml, fgtype; float sharpness, mipoff, blur; char exec[512]; WCHAR ngxdll[64]; }
+    g_cfg = { .mipbias = 1, .objectmv = 1, .probe = 1, .jitter = 1, .velpatch = 1, .dlss = 1, .mode = -1, .prereq = 1, .gifull = 1, .menurows = 1, .saveres = 1, .invfix = 1, .mipoff = -1.0f, .blur = 1.0f };
 static int g_log_open;
 static int g_vdil = -1;   /* 0.8.2: VelocityDilate (-1 auto by render height, 0 off, 1..4 pixels), see the MV pass */
 static int g_log_temp;   /* 0.8.1: the log went to %TEMP% because the plugin folder is not writable */
@@ -297,6 +297,7 @@ static void cfg_load(void)
         else if (ci_eq(k, "velocitydilate")) { g_vdil = (int)parse_num(v); if (g_vdil < -1) g_vdil = -1; if (g_vdil > 4) g_vdil = 4; }
         else if (ci_eq(k, "probe")) g_cfg.probe = (int)parse_num(v);
         else if (ci_eq(k, "sharpness")) g_cfg.sharpness = parse_num(v);
+        else if (ci_eq(k, "stableblur")) g_cfg.blur = parse_num(v);
         else if (ci_eq(k, "showinfo")) g_cfg.showinfo = parse_num(v) != 0;
         else if (ci_eq(k, "jitter")) g_cfg.jitter = (int)parse_num(v);
         else if (ci_eq(k, "velocitypatch")) g_cfg.velpatch = (int)parse_num(v);
@@ -2674,6 +2675,7 @@ static void exec_commands(char *p, const char *src)
 #ifdef KCDDLSS_DEBUG
         if (streq(name, "dlss")) { g_cfg.dlss = (int)parse_num(val); dl_drop_feature(); LOG(log_s("exec("); log_s(src); log_s("): DLSS evaluate "); log_i(g_cfg.dlss)); continue; }
 #endif
+        if (streq(name, "stableblur")) { g_cfg.blur = parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): stable blur "); log_i((int)(g_cfg.blur * 100)); log_s("%")); continue; }
         if (streq(name, "sharpen")) { g_cfg.sharpness = parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): sharpening "); log_i((int)(g_cfg.sharpness * 100)); log_s("%")); continue; }
 #if DBG
         if (streq(name, "scwide")) { g_sc_wide = (int)parse_num(val); LOG(log_s("exec: mip bias rule "); log_s(g_sc_wide ? "of 1.1.0" : "of 1.2.0")); continue; }
@@ -3507,6 +3509,125 @@ static void rt_track(ID3D11DeviceContext *c, ID3D11RenderTargetView *const *rtvs
         ID3D11DeviceContext_PSGetSamplers(c, 0, 16, cur); sc_set(0, c, 0, 16, cur); for (i = 0; i < 16; i++) REL(cur[i]);
     }
 }
+/* ---- Depth of field without fireflies. The game blurs the small picture before the upscale: MotionBlur.cfx DownscaleDofPS halves the HDR
+ * scene with a plain average, a 49-tap gather blurs it, and a last pass keeps the brightest of 9 samples. One glint of a single pixel, there in
+ * one frame and gone in the next (the jitter moves it), so becomes a glowing dot that flickers, too large for the upscaler to calm down.
+ * Right after the halving step its two colour layers are written again from the same scene, with every pixel limited to a few times its
+ * surroundings. Only the blurred layers come from there: what is in focus is not touched. Targets of that step: near layer (colour * alpha,
+ * alpha = saturate(near blur)), far layer (the same with the far blur), blur sizes (near, far); it reads the depth at t0 and the scene at t1. */
+#define DOF_HLSL \
+"Texture2D<float4> s : register(t0); Texture2D<float2> b : register(t1);\n" \
+"cbuffer C : register(b0) { float k, w, h, pad; };\n" \
+"struct O { float4 n : SV_Target0; float4 f : SV_Target1; };\n" \
+"float3 g(int2 p) { return max(s.Load(int3(clamp(p, int2(0, 0), int2(w, h) - 1), 0)).rgb, 0); }\n" \
+"float l(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)) + 0.0001; }\n" \
+"float a4(int2 p) { return log2(l(g(p))) + log2(l(g(p + int2(1, 0)))) + log2(l(g(p + int2(2, 0)))) + log2(l(g(p + int2(3, 0)))); }\n" \
+"float3 c1(int2 p, float m) { float3 c = g(p); return c * min(1, m / l(c)); }\n" \
+"float3 r4(int2 p, float m, float e, float i) { return c1(p, m) * e + c1(p + int2(1, 0), m) * i + c1(p + int2(2, 0), m) * i + c1(p + int2(3, 0), m) * e; }\n" \
+"O ps(float4 pos : SV_Position) {\n" \
+"  int2 q = int2(pos.xy), p = q * 2 - 1;\n" \
+"  float m = exp2((a4(p) + a4(p + int2(0, 1)) + a4(p + int2(0, 2)) + a4(p + int2(0, 3))) / 16) * k;\n"   /* the surroundings: geometric mean of the 4x4 pixels, a single bright one hardly moves it */ \
+"  float3 r = r4(p, m, 0.05, 0.05) + r4(p + int2(0, 1), m, 0.05, 0.1) + r4(p + int2(0, 2), m, 0.05, 0.1) + r4(p + int2(0, 3), m, 0.05, 0.05);\n"   /* the game's own weights */ \
+"  float2 z = b.Load(int3(q, 0)); float n = saturate(z.x); O o; o.n = float4(r * n, n); o.f = float4(r * z.y, z.y); return o;\n" \
+"}\n"
+static struct { ID3D11Device *dev; ID3D11PixelShader *ps; ID3D11Buffer *cb; ID3D11Texture2D *of; ID3D11ShaderResourceView *sizes; int failed, pend, told; unsigned int n; } g_dof;
+static ID3D11PixelShader *dof_compile(ID3D11Device *dev, const char *src, UINT len)
+{
+    HMODULE dc = GetModuleHandleW(L"d3dcompiler_47.dll"); PFN_D3DCompile compile; ID3D10Blob *p = NULL, *err = NULL; ID3D11PixelShader *ps = NULL;
+    if (!dc) dc = LoadLibraryW(L"d3dcompiler_47.dll");
+    compile = dc ? (PFN_D3DCompile)(void *)GetProcAddress(dc, "D3DCompile") : NULL;
+    if (!compile || FAILED(compile(src, len, "kcd_dlss_blur", NULL, NULL, "ps", "ps_5_0", (1 << 15), 0, &p, &err)) || !p
+        || FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(p), ID3D10Blob_GetBufferSize(p), NULL, &ps))) {
+        ps = NULL; LOG(log_s("blur: shader failed"); if (err) { log_s(": "); log_s((const char *)ID3D10Blob_GetBufferPointer(err)); });
+    }
+    REL(p); REL(err); return ps;
+}
+#if DBG
+static void dof_live(ID3D11Device *dev)   /* KCDDLSS_blur.hlsl next to the plugin replaces the shader while the game runs */
+{
+    static char buf[16384]; static FILETIME was; static DWORD at; WCHAR path[MAX_PATH + 40]; WIN32_FILE_ATTRIBUTE_DATA fa; HANDLE h; DWORD n = 0; ID3D11PixelShader *ps;
+    if (GetTickCount() - at < 500) return;
+    at = GetTickCount(); ini_path(path, L"\\KCDDLSS_blur.hlsl");
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fa) || (fa.ftLastWriteTime.dwLowDateTime == was.dwLowDateTime && fa.ftLastWriteTime.dwHighDateTime == was.dwHighDateTime)) return;
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    ReadFile(h, buf, sizeof buf, &n, NULL); CloseHandle(h); was = fa.ftLastWriteTime;
+    ps = dof_compile(dev, buf, n); LOG(log_s("blur: shader file "); log_s(ps ? "in use" : "not used")); if (ps) { REL(g_dof.ps); g_dof.ps = ps; }
+}
+#endif
+static int dof_init(ID3D11Device *dev)
+{
+    static const char src[] = DOF_HLSL; D3D11_BUFFER_DESC bd;
+    if (g_dof.dev == dev && (g_dof.ps || g_dof.failed)) return !g_dof.failed;
+    REL(g_dof.ps); REL(g_dof.cb); REL(g_dof.sizes); g_dof.of = NULL; g_dof.dev = dev; g_dof.failed = 1;
+    memset(&bd, 0, sizeof bd); bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (sharp_init(dev) && SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_dof.cb)) && (g_dof.ps = dof_compile(dev, src, sizeof src - 1))) g_dof.failed = 0;
+    LOG(log_s(g_dof.failed ? "blur: off, the shader could not be made" : "blur: shader ready"));
+    return !g_dof.failed;
+}
+static int view_desc(ID3D11View *v, D3D11_TEXTURE2D_DESC *d, ID3D11Resource **keep)
+{
+    ID3D11Resource *res = NULL; int ok; if (!v) return 0;
+    ID3D11View_GetResource(v, &res); ok = res && tex_desc(res, d); if (ok && keep) *keep = res; else REL(res);
+    return ok;
+}
+static int dof_targets(UINT n, ID3D11RenderTargetView *const *rt)   /* three half-size targets: colour, colour, blur sizes */
+{
+    D3D11_TEXTURE2D_DESC d[3]; UINT i;
+    if (n < 3 || !rt || !rt[0] || !rt[1] || !rt[2]) return 0;
+    for (i = 3; i < n; i++) if (rt[i]) return 0;
+    for (i = 0; i < 3; i++) if (!view_desc((ID3D11View *)rt[i], &d[i], NULL)) return 0;
+    return d[2].Format == DXGI_FORMAT_R16G16_FLOAT && d[0].Format == DXGI_FORMAT_R16G16B16A16_FLOAT && d[1].Format == DXGI_FORMAT_R16G16B16A16_FLOAT
+           && d[0].Width == d[1].Width && d[0].Width == d[2].Width && d[0].Height == d[1].Height && d[0].Height == d[2].Height;
+}
+static void dof_pass(ID3D11DeviceContext *c)   /* the step has been drawn, its bindings are still there */
+{
+    ID3D11ShaderResourceView *in[2] = { 0 }, *sr[2]; ID3D11RenderTargetView *rt[3] = { 0 }; D3D11_TEXTURE2D_DESC sd, td; ID3D11Resource *sizes = NULL; ID3D11Device *dev = NULL; D3D11_VIEWPORT vp; float k[4] = { 0 };
+    static CtxState st;   /* one thread: the immediate context (dof_watch); several KB, and the plugin is built without stack probes */
+    ID3D11DeviceContext_PSGetShaderResources(c, 0, 2, in); ID3D11DeviceContext_OMGetRenderTargets(c, 3, rt, NULL);
+    if (!view_desc((ID3D11View *)in[1], &sd, NULL) || !view_desc((ID3D11View *)rt[2], &td, &sizes) || sd.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || sd.Width / 2 != td.Width || sd.Height / 2 != td.Height) {
+        /* the gather steps have the same targets and read the half-size layers: not ours */
+#if DBG
+        if (g_dof.told < 6) { g_dof.told++; LOG(log_s("blur: targets fit, t1 "); if (in[1] && view_desc((ID3D11View *)in[1], &sd, NULL)) { log_u(sd.Width); log_s("x"); log_u(sd.Height); log_s(" format "); log_u(sd.Format); } else log_s("empty")); }
+#endif
+        goto out;
+    }
+    ID3D11DeviceContext_GetDevice(c, &dev);
+    if (!dev || !dof_init(dev)) goto out;
+#if DBG
+    dof_live(dev);
+#endif
+    if (g_dof.of != (ID3D11Texture2D *)sizes) { REL(g_dof.sizes); g_dof.of = NULL; if (FAILED(ID3D11Device_CreateShaderResourceView(dev, sizes, NULL, &g_dof.sizes))) { g_dof.sizes = NULL; goto out; } g_dof.of = (ID3D11Texture2D *)sizes; }
+    ctx_save(c, &st);
+    k[0] = 8.0f / g_cfg.blur;   /* 8 took out as much flicker as 4 in three captured frames and keeps more of the highlights */ k[1] = (float)sd.Width; k[2] = (float)sd.Height; ID3D11DeviceContext_UpdateSubresource(c, (ID3D11Resource *)g_dof.cb, 0, NULL, k, 0, 0);
+    vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)td.Width; vp.Height = (float)td.Height; vp.MinDepth = 0; vp.MaxDepth = 1;
+    ID3D11DeviceContext_OMSetRenderTargets(c, 2, rt, NULL);
+    ID3D11DeviceContext_RSSetViewports(c, 1, &vp);
+    ID3D11DeviceContext_RSSetState(c, NULL);
+    ID3D11DeviceContext_OMSetBlendState(c, NULL, NULL, 0xffffffffu);
+    ID3D11DeviceContext_OMSetDepthStencilState(c, NULL, 0);
+    ID3D11DeviceContext_SetPredication(c, NULL, FALSE);
+    ID3D11DeviceContext_IASetInputLayout(c, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(c, g_sh.vs, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(c, NULL, NULL, 0);
+    ID3D11DeviceContext_HSSetShader(c, NULL, NULL, 0);
+    ID3D11DeviceContext_DSSetShader(c, NULL, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(c, g_dof.ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 1, &g_dof.cb);
+    sr[0] = in[1]; sr[1] = g_dof.sizes; ID3D11DeviceContext_PSSetShaderResources(c, 0, 2, sr);
+    ID3D11DeviceContext_Draw(c, 3, 0);
+    ctx_restore(c, &st);
+    if (!g_dof.n++) LOG(log_s("blur: depth of field without fireflies, scene "); log_u(sd.Width); log_s("x"); log_u(sd.Height));
+out:
+    REL(dev); REL(sizes); REL(in[0]); REL(in[1]); REL(rt[0]); REL(rt[1]); REL(rt[2]);
+}
+static void dof_watch(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt)
+{
+    if (g_sc_raw) return;                                   /* our own ctx_restore */
+    if (g_dof.pend) { g_dof.pend = 0; dof_pass(c); }
+    g_dof.pend = n >= 3 && g_cfg.blur > 0 && g_cfg.mode != MODE_NATIVE && dof_targets(n, rt) && ID3D11DeviceContext_GetType(c) == D3D11_DEVICE_CONTEXT_IMMEDIATE;   /* Off: the game as it is */
+}
 /* BUG-9: find the game's depth fill after the stretch by its state, run dm_fix once it has been drawn */
 static void STDMETHODCALLTYPE my_OMSetDS(ID3D11DeviceContext *c, ID3D11DepthStencilState *ds, UINT ref)
 {
@@ -3515,7 +3636,7 @@ static void STDMETHODCALLTYPE my_OMSetDS(ID3D11DeviceContext *c, ID3D11DepthSten
     if (g_df_state == 1 && ds) { D3D11_DEPTH_STENCIL_DESC fd; ID3D11DepthStencilState_GetDesc(ds, &fd);
         if (fd.DepthEnable && fd.DepthFunc == D3D11_COMPARISON_ALWAYS && fd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL && !fd.StencilEnable) g_df_state = 2; }
 }
-static void STDMETHODCALLTYPE my_OMSetRT(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, ID3D11DepthStencilView *ds) { rt_track(c, rt, n, ds); g_tick_ctx = c; frame_tick(); g_ctxh[ctxh_find(c)].omrt(c, n, rt, ds); }
+static void STDMETHODCALLTYPE my_OMSetRT(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, ID3D11DepthStencilView *ds) { dof_watch(c, n, rt); rt_track(c, rt, n, ds); g_tick_ctx = c; frame_tick(); g_ctxh[ctxh_find(c)].omrt(c, n, rt, ds); }
 static void STDMETHODCALLTYPE my_OMSetRTUAV(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, ID3D11DepthStencilView *ds, UINT us, UINT nu, ID3D11UnorderedAccessView *const *uav, const UINT *ic)
 { if (n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) rt_track(c, rt, n, ds); g_ctxh[ctxh_find(c)].omrtuav(c, n, rt, ds, us, nu, uav, ic); }
 static const WCHAR *mod_name(ULONG_PTR addr, ULONG_PTR *base, WCHAR *buf, int n);

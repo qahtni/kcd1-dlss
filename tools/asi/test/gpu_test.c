@@ -168,13 +168,35 @@ static void test_table(void)   /* after test_samplers: the context is hooked */
     *(void ***)C = plain; hook_ctx(C); T(plain[33] == (void *)my_OMSetRT && g_ctxh_n == n + 1 && g_reach == NULL);          /* one that goes past us: hooked as before */
     ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); *(void ***)C = ours; ID3D11DeviceContext_ClearState(C); REL(a); REL(C2); REL(D2);
 }
+static void test_blur(void)   /* depth of field: one glowing pixel does not get through the halving step, everything else as the game has it */
+{
+    static unsigned short in[W * W * 4], o[W / 2 * (W / 2) * 4]; static const float two[4] = { 0.5f, 2, 0, 0 }, wrong[4] = { 9, 9, 9, 9 };
+    ID3D11Texture2D *sc, *t[3]; ID3D11ShaderResourceView *v = NULL, *sr[2] = { 0 }, *now = NULL; ID3D11RenderTargetView *rt[4] = { 0 }, *was = NULL; int x, y, i, bad = 0, mode = g_cfg.mode; float peak = 0, f;
+    for (y = 0; y < W; y++) for (x = 0; x < W; x++) for (i = 0; i < 4; i++) in[(y * W + x) * 4 + i] = tohalf(i == 3 ? 1 : x >= 48 ? 40.0f : 0.5f);   /* right: a large bright area */
+    for (i = 0; i < 3; i++) in[(20 * W + 20) * 4 + i] = tohalf(400);
+    sc = mktex(W, W, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_USAGE_DEFAULT, in, W * 8); ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)sc, NULL, &v);
+    for (i = 0; i < 3; i++) { t[i] = mktex(W / 2, W / 2, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, i == 2 ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_USAGE_DEFAULT, NULL, 0); ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)t[i], NULL, &rt[i]); }
+    ID3D11DeviceContext_ClearState(C); g_cfg.mode = 0; g_cfg.blur = 1; sr[1] = v;
+#define STEP() do { ID3D11DeviceContext_ClearRenderTargetView(C, rt[0], wrong); ID3D11DeviceContext_ClearRenderTargetView(C, rt[1], wrong); ID3D11DeviceContext_ClearRenderTargetView(C, rt[2], two); \
+        dof_watch(C, 3, rt); ID3D11DeviceContext_OMSetRenderTargets(C, 3, rt, NULL); ID3D11DeviceContext_PSSetShaderResources(C, 0, 2, sr); dof_watch(C, 0, NULL); } while (0)
+    STEP(); T(g_dof.n == 1 && !g_dof.failed && !g_dof.pend);
+    ID3D11DeviceContext_OMGetRenderTargets(C, 1, &was, NULL); ID3D11DeviceContext_PSGetShaderResources(C, 1, 1, &now); T(was == rt[0]); T(now == v); REL(was); REL(now);   /* the game's bindings are back */
+    readback((ID3D11Resource *)t[1], o, W / 2 * 8);
+    for (y = 0; y < W / 2; y++) for (x = 0; x < W / 2; x++) { f = half(o[(y * W / 2 + x) * 4]); if (half(o[(y * W / 2 + x) * 4 + 3]) != 2) bad++; if (x >= 8 && x <= 11 && y >= 8 && y <= 11) { if (f > peak) peak = f; } else if (x < 22 && (f < 0.99f || f > 1.01f)) bad++; else if (x > 24 && (f < 79 || f > 81)) bad++; }
+    T(bad == 0); T(peak < 2.4f); t_out("note  gpu: blur, one pixel of 400 in 0.5: "); t_num((int)(peak * 100)); t_out(" % (the game: 8090)\n");
+    readback((ID3D11Resource *)t[0], o, W / 2 * 8); T(half(o[3]) == 0.5f); f = half(o[0]); T(f > 0.24f && f < 0.26f);
+    g_cfg.blur = 0; STEP(); T(g_dof.n == 1); g_cfg.blur = 1; g_cfg.mode = MODE_NATIVE; STEP(); T(g_dof.n == 1); g_cfg.mode = 0;
+    { ID3D11ShaderResourceView *h = NULL; ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)t[0], NULL, &h); ID3D11DeviceContext_ClearState(C); sr[1] = h; STEP(); T(g_dof.n == 1); REL(h); }   /* a gather step: half-size input */
+    ID3D11DeviceContext_ClearState(C); g_cfg.mode = mode; REL(g_dof.sizes); g_dof.of = NULL; REL(v); REL(sc); for (i = 0; i < 3; i++) { REL(rt[i]); REL(t[i]); }
+#undef STEP
+}
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen(); test_hdr(); test_info(); test_motion(); test_samplers(); test_table();
+    test_sharpen(); test_hdr(); test_info(); test_blur(); test_motion(); test_samplers(); test_table();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }
