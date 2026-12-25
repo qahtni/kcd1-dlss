@@ -1344,15 +1344,20 @@ static int mv_compile(ID3D11Device *dev)
 }
 
 /* draws the motion vectors into g_dl.mv; M = 4x4 row-major reprojection (uv,depth,1,1 row vector -> prev uv) */
+static int mv_target(ID3D11Device *dev)   /* the view our vectors are written through */
+{
+    if (g_mv.rtv_of == g_dl.mv && g_mv.rtv) return 1;
+    REL(g_mv.rtv); g_mv.rtv_of = NULL;
+    if (FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_dl.mv, NULL, &g_mv.rtv))) { g_mv.rtv = NULL; dl_fail("mv: render target view failed"); return 0; }
+    g_mv.rtv_of = g_dl.mv;
+    return 1;
+}
+/* no usable camera in this frame: "nothing moved" is a better guess than the vectors of an older frame */
+static void mv_clear(ID3D11Device *dev, ID3D11DeviceContext *ctx) { static const float zero[4]; if (mv_target(dev)) ID3D11DeviceContext_ClearRenderTargetView(ctx, g_mv.rtv, zero); }
 static void mv_pass(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *depth, ID3D11ShaderResourceView *vel, UINT vw, UINT vh, const float *M, UINT rw, UINT rh)
 {
     MvConst c; D3D11_VIEWPORT vp; ID3D11ShaderResourceView *srv0[2] = { depth, vel }; ID3D11Buffer *cb0[1]; ID3D11RenderTargetView *rt[1];
-    if (!mv_compile(dev)) return;
-    if (g_mv.rtv_of != g_dl.mv) {
-        REL(g_mv.rtv); g_mv.rtv_of = NULL;
-        if (FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_dl.mv, NULL, &g_mv.rtv))) { g_mv.rtv = NULL; dl_fail("mv: render target view failed"); return; }
-        g_mv.rtv_of = g_dl.mv;
-    }
+    if (!mv_compile(dev) || !mv_target(dev)) return;
     memcpy(c.m, M, sizeof c.m); c.size[0] = (float)rw; c.size[1] = (float)rh;
     c.velSize[0] = (float)vw; c.velSize[1] = (float)vh; c.useVel = (vel && vw && vh) ? 1.0f : 0.0f; c.pad = (g_vstat_want > 0 && !g_mvdump) ? 1.0f : 0.0f;   /* vstat: object minus camera vector */
     c.dil = (float)vdil_radius(rh); c.pad2 = 0;
@@ -1782,13 +1787,14 @@ static void cam_pos(const float *V, float *c)
     int k;
     for (k = 0; k < 3; k++) c[k] = -(V[12] * V[k * 4 + 0] + V[13] * V[k * 4 + 1] + V[14] * V[k * 4 + 2]);
 }
+static void cam_lost(void) { if (g_have_prev) g_dl.reset = 1; g_have_prev = 0; }   /* one reset now, one when the camera is back; in between the picture may settle */
 static int get_view_proj(BYTE *self, float *viewProjCur, float *viewProjPrev)
 {
     const float *V = (const float *)WH(A_POST_VIEW), *P = (const float *)WH(A_POST_PROJ);
     float dx, dy, dz, jump, cur[3]; int ok = 0;
     (void)self;
-    if (!V || !P || !readable((const BYTE *)V, 64) || !readable((const BYTE *)P, 64)) return 0;
-    if (P[0] == 0 || P[5] == 0 || P[14] == 0) { if (g_dl.frames < 2) LOG(log_s("mv: projection snapshot not a perspective matrix (p00/p11/p32 zero): zero vectors")); return 0; }
+    if (!V || !P || !readable((const BYTE *)V, 64) || !readable((const BYTE *)P, 64)) { cam_lost(); return 0; }
+    if (P[0] == 0 || P[5] == 0 || P[14] == 0) { cam_lost(); if (g_dl.frames < 2) LOG(log_s("mv: projection snapshot not a perspective matrix (p00/p11/p32 zero): zero vectors")); return 0; }
     cam_pos(V, cur);
     if (g_dl.frames < 2) LOG(log_s("mv: proj p00 "); log_i((int)(P[0] * 1000)); log_s(" p11 "); log_i((int)(P[5] * 1000)); log_s(" p22 "); log_i((int)(P[10] * 1000)); log_s(" p23 "); log_i((int)(P[11] * 1000));
                              log_s(" p32 "); log_i((int)(P[14] * 1000)); log_s(" (milli); view row3 "); log_i((int)V[12]); log_s(" "); log_i((int)V[13]); log_s(" "); log_i((int)V[14]); log_s(", camera "); log_i((int)cur[0]); log_s(" "); log_i((int)cur[1]); log_s(" "); log_i((int)cur[2]));
@@ -2229,7 +2235,6 @@ static void dlss_frame(BYTE *self)
             p_set_res(p, "Depth", dep_res); p_set_res(p, "MotionVectors", (ID3D11Resource *)g_dl.mv);
             p_set_f(p, "Jitter.Offset.X", g_jt_sx * g_dl.jx); p_set_f(p, "Jitter.Offset.Y", g_jt_sy * g_dl.jy);
             p_set_f(p, "MV.Scale.X", 1.0f); p_set_f(p, "MV.Scale.Y", 1.0f);
-            p_set_i(p, "Reset", g_dl.reset);
             p_set_f(p, "Sharpness", g_cfg.sharpness);
             p_set_u(p, "DLSS.Render.Subrect.Dimensions.Width", rw); p_set_u(p, "DLSS.Render.Subrect.Dimensions.Height", rh);
             p_set_f(p, "DLSS.Exposure.Scale", 1.0f); p_set_f(p, "DLSS.Pre.Exposure", 1.0f);
@@ -2245,8 +2250,10 @@ static void dlss_frame(BYTE *self)
                   else build_reprojection(M, vpc, vpp);
                   if (!same((BYTE *)vpl, (BYTE *)vpp, sizeof vpl)) { memcpy(vpp2, vpl, sizeof vpp2); memcpy(vpl, vpp, sizeof vpl); }
                   mv_pass(dev, ctx, dsrv, vsrv, vw, vh, M, rw, rh); if (g_vstat_want > 0) vdiff_frame(dev, ctx); }
+              else mv_clear(dev, ctx);
               if (g_vstat_want > 0) g_vstat_want--;
               REL(vsrv); }
+            p_set_i(p, "Reset", g_dl.reset);   /* after the camera check above: a cut must reach DLSS in its own frame, not in the next one */
             dev_check(dev, "after our motion-vector pass");
             r = g_ngx.EvaluateFeature(ctx, g_dl.feature, p, NULL);
             dev_check(dev, "after EvaluateFeature");
