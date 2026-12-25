@@ -1,13 +1,13 @@
 # Changelog
 
-## 1.2.0 (unreleased)
+## 1.2.0 (2026-12-25)
 
 - New: Macs with Apple silicon through CrossOver 26. DLSS calls run on Apple's MetalFX, with D3DMetal (the installer's choice) or DXMT, without OptiScaler. `Install-Mac.sh` / `Uninstall-Mac.sh` set up the bottle and put it back. D3DMetal keeps its Direct3D objects outside Wine's memory, so the plugin gives the context its own copy of the function table; for DXMT before 0.81 it adds `SwapDeviceContextState`, which the Steam overlay calls. No frame generation there. Tested on a MacBook Air M5, macOS 27.2.1, CrossOver 26.3.0.
 - New: sharpening (menu row Off / Low / Medium / High, `Sharpness`, console `r_DLSSSharpness 0..3`). An RCAS pass on the upscaled picture, before the UI. DLSS itself has ignored its sharpness value since 2.5.1, so the old setting did nothing on NVIDIA.
 - New: `Mode = Auto`, the setting of a new install: Quality up to 7 megapixels, Performance up to 20, Ultra Performance above. An existing ini keeps its mode.
 - New: status line in the picture (`r_DLSSInfo 1`, `ShowInfo = 1`). When an upscaling mode is set and nothing can upscale, the reason shows for 20 seconds.
 - Off, or a PC without an upscaler: the game's anti-aliasing comes back, and so does a resolution of your own that the mod had replaced with the desktop's. Values of the mod no longer end up in the profile.
-- New: works with the KCDHDR plugin. Upscaling, DLAA, sharpening and frame generation (both libraries) keep the full brightness range.
+- New: works together with the KCD HDR plugin (KCDHDR). Upscaling, DLAA, sharpening and frame generation (both libraries) keep the full brightness range.
 - The menu rows adapt: no DLSS Model row without NVIDIA DLSS, 3x and 4x only on a card that can do them.
 - Less processor work per frame: page checks are cached, diagnostics only run in the debug build, a value that never holds is not forced for ever.
 - Frame generation: a lost graphics device is reported to the game instead of a frozen picture; GPU waits that run out of time no longer reuse memory; off frees AMD's memory and switches NVIDIA Reflex off; generation pauses while the window changes; off and on tries again after a failure.

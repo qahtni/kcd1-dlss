@@ -11,7 +11,7 @@ How it works: [HOW-IT-WORKS.md](HOW-IT-WORKS.md). Changes: [CHANGELOG.md](CHANGE
 - New rows in Options > Advanced Graphics: **DLSS / Upscaling** (Off, DLAA, Ultra Quality, Quality, Balanced, Performance, Ultra Perf), **Sharpening** and **DLSS Model** (Transformer, CNN). They switch live. The first start picks the mode for your screen.
 - A status line (`r_DLSSInfo 1` in the console): mode, resolutions, frame rate, or the reason why nothing is upscaled.
 - **Frame Generation** (off by default): 2x with DLSS Frame Generation on GeForce RTX 40 / 50, FSR 3 on every other card and on Linux. RTX 50 also gets 3x and 4x, which are untested. Turn VSync off, and restart the game after switching it on.
-- HDR: works together with the KCDHDR plugin, frame generation included.
+- HDR: works together with the KCD HDR plugin (KCDHDR), frame generation included.
 - Less blocky global illumination at DLSS render sizes, a smooth character outline in the inventory, the [30 FPS Grass Fix](https://github.com/qahtni/kcd1-30fps-grass-fix) built in.
 - No game file is changed. Everything is set in memory at start.
 
