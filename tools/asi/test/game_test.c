@@ -45,6 +45,24 @@ static void boot(int mode, int noups, int w, int h, int aa)
     my_SetLoad(NULL, pr, NULL, NULL);
     g_startup_done = 1; g_bf_in = 1; mode_apply(mode, "ini");
 }
+#define Q(x) ((int)((float)(x) / 1.5f + 0.5f))
+static void test_window(void)   /* DLSS in a plain window: the window keeps its size, the game renders smaller; every way in and out */
+{
+    int dw = 0, dh = 0; desk_size(&dw, &dh, 0);
+    g_win_w = g_win_h = 0; boot(2, 0, dw, dh, 2); g_true_nw = (UINT)dw; g_true_nh = (UINT)dh; window_follow(1);
+    EQ(val("r_NativeWidth"), 0); EQ(val("r_Width"), Q(dw));
+    cv_at("r_Fullscreen")->v = 0; window_follow(2); EQ(val("r_NativeWidth"), dw); EQ(val("r_NativeHeight"), dh); EQ(val("r_Width"), Q(dw)); EQ(val("r_Height"), Q(dh));
+    my_SetSave(NULL, pr, NULL, NULL); EQ(pv("res_x"), dw); EQ(pv("nat_res_x"), 0);                                                         /* the profile: no trace of us */
+    cv_at("r_Width")->v = 1000; cv_at("r_Height")->v = 600; watchdog_fast(); EQ(val("r_NativeWidth"), 1000); EQ(val("r_NativeHeight"), 600); EQ(val("r_Width"), Q(1000));   /* another window size */
+    { int k = cv_at("r_Width")->writes; watchdog_fast(); window_follow(3); EQ(cv_at("r_Width")->writes, k); }                              /* and then it is quiet */
+    mode_apply(0, "menu"); EQ(val("r_NativeWidth"), 1000); EQ(val("r_Width"), 500);
+    mode_apply(MODE_NATIVE, "menu"); EQ(val("r_NativeWidth"), 0); EQ(val("r_NativeHeight"), 0); EQ(val("r_Width"), 1000); EQ(val("r_Height"), 600);
+    mode_apply(2, "menu"); EQ(val("r_NativeWidth"), 1000); EQ(val("r_Width"), Q(1000));
+    cv_at("r_Fullscreen")->v = 1; window_follow(4); EQ(val("r_NativeWidth"), 0); EQ(val("r_NativeHeight"), 0); EQ(val("r_Width"), Q(dw)); EQ(val("r_Height"), Q(dh));
+    cv_at("r_Fullscreen")->v = 0; cv_at("r_Width")->v = 1000; cv_at("r_Height")->v = 600; window_follow(5); EQ(val("r_NativeWidth"), 1000); EQ(val("r_Width"), Q(1000));   /* window and size in one Confirm */
+    g_dl.disabled = 1; mode_apply(2, "resize"); EQ(val("r_NativeWidth"), 0); EQ(val("r_Width"), 1000); g_dl.disabled = 0;                    /* DLSS fails: the window keeps its size */
+    cv_at("r_Fullscreen")->v = 1; window_follow(6);
+}
 static void test_sizes(void)
 {
     int dw = 0, dh = 0; desk_size(&dw, &dh, 0); T(dw >= 640 && dh >= 480);
@@ -169,7 +187,7 @@ void game_entry(void)
     cv_vt[2] = cv_get; cv_vt[7] = cv_seti; cv_vt[8] = cv_setf; cv_vt[9] = cv_sets; cv_vt[10] = cv_sets; cv_vt[14] = cv_type; con_vt[CON_SLOT_REGISTERINT] = con_reg; con_vt[23] = con_get; con_vt[35] = con_exec;
     g_wh_base = renderer; WH(A_CONSOLE) = (BYTE *)&con_ptr; WH(A_RENDERER) = renderer; WH(A_FN_ATTR_SETI) = (BYTE *)pr_set; WH(A_FN_ATTR_GETI) = (BYTE *)pr_get;
     g_orig_setload = game_load; g_orig_setsave = game_save; g_cfg.prereq = 1; g_cfg.dlss = 1; g_cfg.gifull = 0; g_cfg.menurows = 1;
-    test_sizes(); test_menu(); test_page(); t_cuts(); t_nvapi();
+    test_sizes(); test_window(); test_menu(); test_page(); t_cuts(); t_nvapi();
     t_out(t_fail ? "FAIL  game test: " : "ok    game test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }
