@@ -34,7 +34,7 @@ void unit_entry(void)
     /* what the menu row shows when the upscaler is gone: never a mode that does not run */
     T(menu_mode(0) == 4); T(menu_preset() == 0);
     g_reapply = 0; dl_stop("test"); T(g_dl.disabled == 1 && g_reapply == 1); T(menu_mode(0) == 0); g_dl.disabled = 0; g_reapply = 0; g_dl.why = NULL;
-    g_no_upscaler = 1; T(menu_mode(0) == MENU_MODE_UNSUPPORTED); T(menu_preset() == MENU_PRESET_UNSUPPORTED);   /* the page is not loaded yet: it will have the choice */
+    g_no_upscaler = 1; T(menu_mode(0) == MENU_MODE_UNSUPPORTED);   /* the page is not loaded yet: it will have the choice */
     g_row_unsupp = 0; T(menu_mode(0) == 0); T(menu_preset() == 0);                                              /* found out after the page was loaded without it */
     g_row_unsupp = 1; T(menu_mode(2) == MENU_MODE_UNSUPPORTED); g_no_upscaler = 0; g_row_unsupp = -1; T(menu_mode(2) == 2);
     /* 1.1.0 frame generation: the ini / cvar number, the RTX model number */

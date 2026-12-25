@@ -77,6 +77,8 @@ static void test_sizes(void)
 static void test_menu(void)
 {
     boot(2, 0, 1024, 768, 2); g_cv_dlssmode = g_cv_dlsspreset = g_cv_sharp = g_cv_fg = g_cv_gi = NULL; g_cfg.sharpness = 0.3f; g_cfg.preset = 0; g_cfg.fg = 0; g_cfg.gifull = 0;
+    { g_cfg.mode = -1; mode_apply(-1, "ini"); EQ(g_cfg.mode, auto_mode()); T(auto_pick(1920, 1080) == 2 && auto_pick(2560, 1440) == 2 && auto_pick(3440, 1440) == 2 && auto_pick(1280, 800) == 2 && auto_pick(3840, 2160) == 0 && auto_pick(5120, 1440) == 0 && auto_pick(7680, 4320) == 3); mode_apply(2, "ini"); }
+    { char w1[] = " Ultra Quality ; note", w2[] = "Ultra Perf\r", w3[] = "Off", w4[] = "DLAA"; T(mode_parse(cfg_tight(w1)) == 4); T(mode_parse(cfg_tight(w2)) == 3); T(mode_parse(cfg_tight(w3)) == MODE_NATIVE); T(mode_parse(cfg_tight(w4)) == MODE_DLAA); }
     dlssmode_register(); EQ(val("r_DLSSMode"), 2); EQ(val("r_DLSSPreset"), 0); EQ(val("r_DLSSSharpness"), 1); EQ(val("r_DLSSFrameGen"), 0);
     cv_at("r_DLSSMode")->v = 4; dlssmode_poll(); EQ(g_cfg.mode, 0);
     cv_at("r_DLSSSharpness")->v = 3; sharp_poll(); T(g_cfg.sharpness > 0.85f && g_cfg.sharpness < 0.95f);
@@ -84,6 +86,7 @@ static void test_menu(void)
     g_cfg.mode = 3; g_cfg.sharpness = 0; g_cfg.preset = 0; cfg_load(); EQ(g_cfg.mode, 0); T(g_cfg.sharpness > 0.85f); EQ(g_cfg.preset, 1);   /* what the menu saved is read back */
     g_cfg.preset = 3; g_cfg.preset_val = 6; EQ(menu_preset(), 1); g_cfg.preset_val = 11; EQ(menu_preset(), 0);
     cv_at("r_DLSSMode")->v = 0; dlssmode_poll(); EQ(g_cfg.mode, MODE_NATIVE);
+    cv_at("r_DLSSInfo")->v = 1; info_poll(); EQ(g_cfg.showinfo, 1); g_cfg.showinfo = 0; cfg_load(); EQ(g_cfg.showinfo, 1);
     g_cfg.fg = 3; cvars_resync(); EQ(val("r_DLSSFrameGen"), fg_multi() ? 3 : 2); g_cfg.fg = 0;
     /* a key twice: the first line counts */
     { WCHAR p[MAX_PATH + 40]; HANDLE h; DWORD w; static const char s[] = "Mode = DLAA\r\nmode = Balanced\r\n"; ini_path(p, L"\\KCDDLSS.ini");
@@ -100,10 +103,10 @@ static void *xml_buf(void *s, void **ret, const char *b, SIZE_T n, BYTE r) { (vo
 static void pg(const char *s) { while (*s) page[page_n++] = *s++; page[page_n] = 0; }
 static int num_after(const char *p, const char *key) { const char *q = mem_find(p, 400, key, 0); return q ? str_to_int(q + lstrlenA(key)) : -1; }
 static int has_node(int id) { char b[24], n[12]; int i, j; const char *t = "Node Id=\""; for (i = 0; t[i]; i++) b[i] = t[i]; utoa_w(n, (unsigned)id); for (j = 0; n[j]; j++) b[i++] = n[j]; b[i++] = '"'; b[i] = 0; return mem_find(got, got_n, b, 0) != NULL; }
-static int page_rows(int noups, int fg, int fg34)   /* nodes on the chain between the game's rows 824 and 557; -1: broken */
+static int page_rows(int noups, int nv, int fg, int fg34)   /* nodes on the chain between the game's rows 824 and 557; -1: broken */
 {
     static int from[128], to[128]; int n = 0, i, at = 824, steps = 0, bad = 0; const char *e; void *ret = NULL;
-    g_no_upscaler = noups; g_fg_menu = fg34; { WCHAR p[MAX_PATH + 40]; HANDLE h; ini_path(p, L"\\" FG_DLL); if (fg) { h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } else DeleteFileW(p); }
+    g_no_upscaler = noups; g_nv_seen = nv; g_fg_menu = fg34; { WCHAR p[MAX_PATH + 40]; HANDLE h; ini_path(p, L"\\" FG_DLL); if (fg) { h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } else DeleteFileW(p); }
     got_n = 0; menu_xml_load(NULL, &ret, "Libs/UI/UIActions/" MENU_XML_NAME, 0);
     if (!got_n) return -2;
     for (e = got; (e = mem_find(e, got_n - (SIZE_T)(e - got), "<Edge ", 0)) != NULL; e += 6) {
@@ -119,10 +122,11 @@ static void test_page(void)
     int i; page_n = 0; pg("<Graph>\r\n  <Nodes>\r\n"); for (i = 0; i < 12; i++) pg("    <Node Id=\"1\" Class=\"Game:Start\" pos=\"0,0,0\" flags=\"0\">\r\n      <Inputs />\r\n    </Node>\r\n");
     pg("  </Nodes>\r\n  <Edges>\r\n    <Edge nodeIn=\"557\" nodeOut=\"824\" portIn=\"Call\" portOut=\"OnCall\" enabled=\"1\" />\r\n  </Edges>\r\n</Graph>\r\n");
     pak_vt[PAK_SLOT_FOPEN] = pk_open; pak_vt[PAK_SLOT_FREAD] = pk_read; pak_vt[PAK_SLOT_FGETSIZE] = pk_size; pak_vt[PAK_SLOT_FCLOSE] = pk_close; WH(A_PCRYPAK) = (BYTE *)&pak_ptr; g_loadxml_buf = (PFN_LoadXmlBuf)xml_buf;
-    EQ(page_rows(0, 0, 0), 16);   /* mode 1 + 7, model 1 + 2, sharpening 1 + 4 */
-    EQ(page_rows(0, 1, 0), 19);   /* + frame generation 1 + off, 2x */
-    EQ(page_rows(0, 1, 1), 21);   /* + 3x, 4x */
-    EQ(page_rows(1, 0, 0), 13);   /* no upscaler: + Unsupported twice, no sharpening */
+    EQ(page_rows(0, 1, 0, 0), 16);   /* mode 1 + 7, model 1 + 2, sharpening 1 + 4 */
+    EQ(page_rows(0, 1, 1, 0), 19);   /* + frame generation 1 + off, 2x */
+    EQ(page_rows(0, 1, 1, 1), 21);   /* + 3x, 4x */
+    EQ(page_rows(0, 0, 1, 0), 16);   /* FSR / XeSS through OptiScaler: no model */
+    EQ(page_rows(1, 0, 0, 0), 9);    /* no upscaler: the mode row with Unsupported */
     g_no_upscaler = 0;
 }
 void game_entry(void)

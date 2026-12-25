@@ -56,7 +56,7 @@ static WCHAR g_dir[MAX_PATH + 8];          /* folder of the plugin (Bin\Win64), 
 /* KCDDLSS.ini next to the plugin: Key = Value per line. Defaults below. */
 /* mode: -1 Auto (the game's resolution decides), else the NGX PerfQuality value (0 Performance, 1 Balanced, 2 Quality, 3 UltraPerformance, 4 UltraQuality [0.7.4: 0.83 render scale, factor table only], 5 Native = off, 6 DLAA [1.0.0: DLSS at the output size, created as PerfQuality 5]);
  * preset: 0 Transformer, 1 CNN, 2 Default, 3 one letter (preset_val) for every mode; mipoff: added to log2(render/native) (NVIDIA/AMD -1.0, Intel 0) */
-static struct { int mipbias, objectmv, probe, jitter, velpatch, dlss, mode, preset, preset_val, prereq, gifull, menurows, saveres, invfix, deckdone, fg, fgml, fgtype; float sharpness, mipoff; char exec[512]; WCHAR ngxdll[64]; }
+static struct { int mipbias, objectmv, probe, jitter, velpatch, dlss, mode, preset, preset_val, showinfo, prereq, gifull, menurows, saveres, invfix, deckdone, fg, fgml, fgtype; float sharpness, mipoff; char exec[512]; WCHAR ngxdll[64]; }
     g_cfg = { .mipbias = 1, .objectmv = 1, .probe = 1, .jitter = 1, .velpatch = 1, .dlss = 1, .mode = -1, .prereq = 1, .gifull = 1, .menurows = 1, .saveres = 1, .invfix = 1, .mipoff = -1.0f };
 static int g_log_open;
 static int g_vdil = -1;   /* 0.8.2: VelocityDilate (-1 auto by render height, 0 off, 1..4 pixels), see the MV pass */
@@ -197,6 +197,7 @@ static float parse_num(const char *v)
     return neg ? -r : r;
 }
 static char *cfg_word(char *v) { char *e; while (*v == ' ' || *v == '\t') v++; e = v; while (*e && *e != ' ' && *e != '\t' && *e != '\r' && *e != ';' && *e != '\n') e++; *e = 0; return v; }
+static char *cfg_tight(char *v) { char *r = v, *w = v; for (; *r && *r != ';' && *r != '\r' && *r != '\n'; r++) if (*r != ' ' && *r != '\t') *w++ = *r; *w = 0; return v; }   /* "Ultra Quality", as the menu writes it, is one word */
 /* DLSS mode names -> NGX PerfQuality value; -1 Auto (keep the game's resolution), -2 unknown */
 static int mode_parse(const char *s)
 {
@@ -204,7 +205,7 @@ static int mode_parse(const char *s)
     if (ci_eq(s, "performance") || ci_eq(s, "perf") || ci_eq(s, "0")) return 0;
     if (ci_eq(s, "balanced") || ci_eq(s, "1")) return 1;
     if (ci_eq(s, "quality") || ci_eq(s, "2")) return 2;
-    if (ci_eq(s, "ultraperformance") || ci_eq(s, "ultra") || ci_eq(s, "3")) return 3;
+    if (ci_eq(s, "ultraperformance") || ci_eq(s, "ultra") || ci_eq(s, "ultraperf") || ci_eq(s, "3")) return 3;
     if (ci_eq(s, "ultraquality") || ci_eq(s, "uq") || ci_eq(s, "4")) return 4;
     if (ci_eq(s, "native") || ci_eq(s, "off") || ci_eq(s, "5")) return 5;
     if (ci_eq(s, "dlaa") || ci_eq(s, "6")) return 6;
@@ -296,12 +297,13 @@ static void cfg_load(void)
         else if (ci_eq(k, "velocitydilate")) { g_vdil = (int)parse_num(v); if (g_vdil < -1) g_vdil = -1; if (g_vdil > 4) g_vdil = 4; }
         else if (ci_eq(k, "probe")) g_cfg.probe = (int)parse_num(v);
         else if (ci_eq(k, "sharpness")) g_cfg.sharpness = parse_num(v);
+        else if (ci_eq(k, "showinfo")) g_cfg.showinfo = parse_num(v) != 0;
         else if (ci_eq(k, "jitter")) g_cfg.jitter = (int)parse_num(v);
         else if (ci_eq(k, "velocitypatch")) g_cfg.velpatch = (int)parse_num(v);
         else if (ci_eq(k, "menurows")) g_cfg.menurows = (int)parse_num(v);
         else if (ci_eq(k, "saveoutputres")) g_cfg.saveres = (int)parse_num(v);
         else if (ci_eq(k, "dlss")) g_cfg.dlss = (int)parse_num(v);
-        else if (ci_eq(k, "mode")) { int m = mode_parse(cfg_word(v)); if (m != -2) g_cfg.mode = m; }
+        else if (ci_eq(k, "mode")) { int m = mode_parse(cfg_tight(v)); if (m != -2) g_cfg.mode = m; else LOGC(log_s("config: Mode = "); log_s(v); log_s(" is not a mode: using Auto")); }
         else if (ci_eq(k, "preset")) { int pv = 0, pk = preset_parse(cfg_word(v), &pv); if (pk >= 0) { g_cfg.preset = pk; g_cfg.preset_val = pv; } }
         else if (ci_eq(k, "mipbiasoffset")) g_cfg.mipoff = parse_num(v);
         else if (ci_eq(k, "prereq")) g_cfg.prereq = (int)parse_num(v);
@@ -2610,15 +2612,23 @@ static int desk_size(int *w, int *h, int sure)
 }
 static int g_mode_ups;           /* the plugin set the render size for DLSS or DLAA (1), or the size is the player's own (0) */
 static int g_own_w, g_own_h;     /* the saved resolution my_SetLoad replaced with the desktop size */
+/* Mode = Auto, the setting of a new install: DLSS Performance looks fine at 4K and poor at 1080p, so the output size decides */
+static int auto_pick(int w, int h) { double px = (double)w * h; return px > 20e6 ? 3 : px > 7e6 ? 0 : 2; }   /* 8K Ultra Performance, 4K Performance, below Quality */
+static int auto_mode(void)
+{
+    int w = (int)g_true_nw, h = (int)g_true_nh; void *fs = cvar_find("r_Fullscreen"), *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height");
+    if (!w && !(fs && cvar_int(fs) && desk_size(&w, &h, 0))) { w = cw ? cvar_int(cw) : 0; h = ch ? cvar_int(ch) : 0; }
+    return auto_pick(w, h);
+}
 static void mode_apply(int mode, const char *src)
 {
     int ups, keep = 0, dw = 0, dh = 0;
     UINT nw = 0, nh = 0, rw = 0, rh = 0; char cmd[96], num[12]; const char *how = "factor table"; int i = 0, j;
     static const float factor[MODE_LAST + 1] = { 2.0f, 1.72f, 1.5f, 3.0f, 1.0f / 0.83f, 1.0f, 1.0f };   /* UltraQuality (0.7.4, user): 83 % render scale, DLSS AA with the least upscaling */
     if (mode < -1 || mode > MODE_LAST) { LOG(log_s("exec("); log_s(src); log_s("): mode: use Native, DLAA, UltraQuality, Quality, Balanced, Performance, UltraPerformance or Auto")); return; }
+    if (mode == -1) { mode = auto_mode(); LOGC(log_s("mode Auto: "); log_s(MODE_NAMES[mode]); log_s(" for this screen (choose another in Settings > Graphics > Advanced)")); }
     g_cfg.mode = mode;
     if (mode != MODE_NATIVE && g_cfg.dlss && !g_no_upscaler && !g_dl.disabled) upscaler_probe();
-    if (mode == -1) { g_mode_rw = g_mode_rh = 0; LOG(log_s("exec("); log_s(src); log_s("): mode Auto: the game's resolution decides the DLSS quality")); return; }
     if (g_true_nw >= 640 && g_true_nh >= 480) { nw = g_true_nw; nh = g_true_nh; }
     else {   /* 0.7.5: before the first upscaled frame the renderer's native fields still hold the pre-flip output = the profile's res_x/res_y,
               * which the game saves as OUR render size at exit (run073: 3840x2160 -> 1920x1080): a player whose stretch never worked would get a
@@ -2669,6 +2679,8 @@ static void *g_cv_gi; static int g_gi_last = -99;
 static void *g_cv_fg; static int g_fg_last = -99;
 #define CVAR_DLSSSHARP "r_DLSSSharpness"   /* 1.2.0: menu row "Sharpening": 0 Off, 1 Low, 2 Medium, 3 High (ini Sharpness 0..1) */
 static void *g_cv_sharp; static int g_sharp_last = -99;
+#define CVAR_DLSSINFO "r_DLSSInfo"     /* 1.2.0: status line in the game (ini ShowInfo) */
+static void *g_cv_info; static int g_info_last = -99;
 static const char *const SHARP_INI[4] = { "0", "0.3", "0.6", "0.9" };
 static int sharp2menu(float v) { return v <= 0 ? 0 : v < 0.45f ? 1 : v < 0.75f ? 2 : 3; }   /* the row shows the nearest step; a value from the ini is used as it is */
 typedef void *(*PFN_RegisterInt)(void *console, const char *name, int value, int flags, const char *help, void *callback);
@@ -2676,7 +2688,6 @@ static void *g_cv_dlssmode; static int g_dlssmode_last = -99;
 #define MENU_LAST 7   /* 1.0.0: 7 DLAA, second in the row; the older numbers stay as they were */
 static const int MENU2MODE[MENU_LAST + 1] = { MODE_NATIVE, 4, 2, 1, 0, 3, MODE_NATIVE, MODE_DLAA };   /* [6] = Unsupported, handled before this table */
 #define MENU_MODE_UNSUPPORTED 6     /* 0.7.4: 7th choice of the row, pinned when no upscaler exists (g_no_upscaler) */
-#define MENU_PRESET_UNSUPPORTED 2   /* 3rd choice of the DLSS Model row */
 static int g_row_unsupp = -1;       /* the page has the Unsupported choices (-1: not loaded yet, it gets them when g_no_upscaler is set) */
 static int mode2menu(int m) { switch (m) { case 0: return 4; case 1: return 3; case 2: return 2; case 3: return 5; case 4: return 1; case MODE_NATIVE: return 0; case MODE_DLAA: return 7; default: return 4; } }
 static int menu_mode(int mode)      /* what the row shows: the truth, not the wish */
@@ -2684,7 +2695,7 @@ static int menu_mode(int mode)      /* what the row shows: the truth, not the wi
     if (!g_no_upscaler && !g_dl.disabled) return mode2menu(mode);
     return g_no_upscaler && g_row_unsupp ? MENU_MODE_UNSUPPORTED : 0;
 }
-static int menu_preset(void) { return g_no_upscaler && g_row_unsupp ? MENU_PRESET_UNSUPPORTED : g_cfg.preset == 1 || (g_cfg.preset == 3 && g_cfg.preset_val >= 1 && g_cfg.preset_val <= 6) ? 1 : 0; }   /* the letters A to F are CNN models */
+static int menu_preset(void) { return g_cfg.preset == 1 || (g_cfg.preset == 3 && g_cfg.preset_val >= 1 && g_cfg.preset_val <= 6) ? 1 : 0; }   /* the letters A to F are CNN models */
 /* rewrite the "Mode = ..." line of KCDDLSS.ini (first line whose key is Mode; appended if missing); keeps the rest byte for byte */
 static int key_at(const char *buf, int k, const char *key)   /* "Key" at buf[k], case-insensitive, followed by space, tab or '=' */
 {
@@ -2742,7 +2753,7 @@ static void dlssmode_register(void)
     g_cv_dlsspreset = cvar_find(CVAR_DLSSPRESET);
     if (!g_cv_dlsspreset)
         g_cv_dlsspreset = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSPRESET, menu_preset(), 0,
-            "KCD DLSS plugin: DLSS model set from the options menu. 0 Transformer (DLSS 4), 1 CNN (DLSS 3), 2 Unsupported (no upscaler on this system)", NULL);
+            "KCD DLSS plugin: DLSS model set from the options menu. 0 Transformer (DLSS 4), 1 CNN (DLSS 3)", NULL);
     if (g_cv_dlsspreset) { g_dlsspreset_last = cvar_int(g_cv_dlsspreset); LOG(log_s("menu: cvar " CVAR_DLSSPRESET " registered, value "); log_i(g_dlsspreset_last)); }
     else LOG(log_s("menu: cvar " CVAR_DLSSPRESET " could not be registered"));
     g_cv_gi = cvar_find(CVAR_DLSSGI);
@@ -2753,10 +2764,21 @@ static void dlssmode_register(void)
     if (!g_cv_sharp) g_cv_sharp = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSSHARP, sharp2menu(g_cfg.sharpness), 0,
             "KCD DLSS plugin: sharpening of the 3D picture after the upscaling. 0 off, 1 low, 2 medium, 3 high", NULL);
     if (g_cv_sharp) g_sharp_last = cvar_int(g_cv_sharp);
+    g_cv_info = cvar_find(CVAR_DLSSINFO);
+    if (!g_cv_info) g_cv_info = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSINFO, g_cfg.showinfo, 0,
+            "KCD DLSS plugin: 1 = a line in the corner of the screen: upscaling mode, sizes, model and frame rate with and without generated frames", NULL);
+    if (g_cv_info) g_info_last = cvar_int(g_cv_info) != 0;
     g_cv_fg = cvar_find(CVAR_DLSSFG);
     if (!g_cv_fg) g_cv_fg = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSFG, fg_menu(), 0,
             "KCD DLSS plugin: frame generation (needs DLSS / DLAA on). 0 off, 2 = 2x, 3 = 3x, 4 = 4x (3x and 4x: GeForce RTX 50 only). Turning it on needs a restart of the game when it was off at the start", NULL);
     if (g_cv_fg) { g_fg_last = cvar_int(g_cv_fg); LOG(log_s("menu: cvar " CVAR_DLSSFG " registered, value "); log_i(g_fg_last)); }
+}
+static void info_poll(void)   /* r_DLSSInfo from the console */
+{
+    int v = g_cv_info ? cvar_int(g_cv_info) != 0 : 0;
+    if (!g_cv_info || v == g_info_last) return;
+    g_info_last = v; g_cfg.showinfo = v;
+    ini_save_key("ShowInfo", "showinfo", v ? "1" : "0");
 }
 static void cvar_put(void *cv, int *last, int v) { char num[12]; if (!cv || cvar_int(cv) == v) return; utoa_w(num, (unsigned)v); ((PFN_ForceSet)VT(cv, 10))(cv, num); *last = cvar_int(cv); }
 static void cvars_resync(void)   /* the variables were registered at the first device; the adapter that draws is known only now */
@@ -2820,7 +2842,6 @@ static void dlsspreset_poll(void)
     v = cvar_int(g_cv_dlsspreset);
     if (v == g_dlsspreset_last) return;
     g_dlsspreset_last = v;
-    if (g_no_upscaler || v == MENU_PRESET_UNSUPPORTED) { LOG(log_s("menu: " CVAR_DLSSPRESET " -> "); log_i(v); log_s(g_no_upscaler ? ": pinned to Unsupported" : ": Unsupported is not selectable here, back to the current model")); dlsspreset_sync(); return; }
     if (v < 0 || v > 1) { LOG(log_s("menu: " CVAR_DLSSPRESET " "); log_i(v); log_s(" out of range (0..1), ignored")); return; }
     name = v ? "CNN" : "Transformer";
     LOGC(log_s("menu: " CVAR_DLSSPRESET " -> "); log_i(v); log_s(" ("); log_s(name); log_s(")"));
@@ -3024,6 +3045,7 @@ static void upscaler_decide(void)
     LOG(log_s("dlss: the renderer draws on vendor "); log_x(vendor); log_s(" \""); log_w(desc); log_s("\": upscaler "); log_s(no ? "not available" : "available");
         if (no != g_no_upscaler) log_s(g_no_upscaler ? " (another adapter without one was only enumerated)" : " (changed)"));
     g_no_upscaler = no;
+    if (no) g_dl.why = g_mac ? "turn on DLSS in the CrossOver bottle's advanced settings (graphics: DXMT or D3DMetal)" : !g_ngx.core ? "no DLSS on this PC: GeForce RTX and a current driver, or the OptiScaler download" : "this graphics card needs the OptiScaler download of the mod";
     if (no) LOGC(log_s("dlss: "); log_s(!g_ngx.core ? "no NGX core found" : "not an NVIDIA adapter and no OptiScaler / drop-in core");
                  log_s(": upscaling off, the render size stays native ("); log_s(g_mac ? "Mac: turn on DLSS in the advanced settings of the CrossOver bottle, graphics backend DXMT or D3DMetal)" : "AMD / Intel: see OPTISCALER.txt)"));
 }
@@ -3037,10 +3059,6 @@ static void cvars_exec_once(void)
     g_startup_done = 1;
     fx_set("WaterRipples", 2, "init");   /* the blue flash in water; up to 1.1.0 the default of the ini's Exec line, so a player's own line switched it off */
     if (g_cfg.exec[0]) exec_commands(g_cfg.exec, "ini");
-    if (g_cfg.mode == -1) {   /* 0.8.2 (BUG-7): Auto left the game's resolution alone, so with the game at the output resolution no frame was ever upscaled and the log only said "waiting" */
-        LOGC(log_s("config: Mode = Auto is no longer a startup setting: using Quality (pick another in Graphics > Advanced; the ini is updated then)"));
-        g_cfg.mode = 2;
-    }
     mode_apply(g_cfg.mode, "ini");
     g_flip_time = GetTickCount();
 }
@@ -3180,7 +3198,7 @@ static void frame_tick(void)
     }
     if (g_startup_done) {
         if (g_fx_pending && fx_scan()) { g_fx_pending = 0; LOG(log_s("exec(init): post effects ready now")); fx_set("WaterRipples", 2, "init"); if (g_cfg.exec[0]) exec_commands(g_cfg.exec, "ini"); }
-        cmdfile_poll(); watchdog(); dlssmode_register(); dlssmode_poll(); dlsspreset_poll(); sharp_poll(); gi_poll(); fg_poll();
+        cmdfile_poll(); watchdog(); dlssmode_register(); dlssmode_poll(); dlsspreset_poll(); sharp_poll(); info_poll(); gi_poll(); fg_poll();
     }
 }
 #if DBG
@@ -3393,7 +3411,119 @@ static void upscale_off(BYTE *self)
     if (g_dl.jx != 0 || g_dl.jy != 0 || !WH(A_AA_MODE) || *(int *)WH(A_AA_MODE) == 0) { *(float *)(self + R_JITTER_X) = 0; *(float *)(self + R_JITTER_Y) = 0; }   /* else it is the jitter of the game's own temporal AA */
     g_dl.jx = g_dl.jy = 0;
 }
+/* ---- status line (1.2.0) ----
+ * r_DLSSInfo 1 or ShowInfo = 1: two lines in the corner of the picture. Without it they show for 20 seconds when an upscaling mode is set
+ * and nothing can upscale: most players never open the log. Drawn after the 3D picture and before the UI, so frame generation treats it as UI. */
+#include "font8x16.h"
+#define INFO_COLS 96
+#define INFO_ROWS 2
+static const char INFO_HLSL[] =
+"cbuffer C : register(b0) { uint4 font[95]; uint4 text[12]; float4 org; };\n"   /* org: left, top, size of a pixel */
+"float4 vs(uint id : SV_VertexID) : SV_Position { float2 u = float2((id << 1) & 2, id & 2); return float4(u * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
+"float4 ps(float4 pos : SV_Position) : SV_Target {\n"
+"  uint2 q = uint2((pos.xy - org.xy) / org.z); uint i = (q.y >> 4) * 96 + (q.x >> 3), c = (text[i >> 4][(i >> 2) & 3] >> ((i & 3) * 8)) & 255;\n"
+"  if (c < 32 || c > 126) return float4(0, 0, 0, 0.6);\n"
+"  uint r = q.y & 15, b = (font[c - 32][r >> 2] >> ((r & 3) * 8)) & 255;\n"
+"  return (b >> (7 - (q.x & 7))) & 1 ? float4(1, 1, 1, 1) : float4(0, 0, 0, 0.6);\n"
+"}\n";
+typedef struct { unsigned int font[95][4]; char text[INFO_ROWS][INFO_COLS]; float org[4]; } InfoConst;
+static struct { ID3D11Device *dev; ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11Buffer *cb; ID3D11BlendState *bs; int failed, len[INFO_ROWS], fps, made; UINT n, made0; DWORD t0, notice; } g_in;
+static InfoConst g_ic;
+static void in_s(int row, const char *s) { while (*s && g_in.len[row] < INFO_COLS) g_ic.text[row][g_in.len[row]++] = *s++; }
+static void in_u(int row, unsigned v) { char b[12]; utoa_w(b, v); in_s(row, b); }
+static void info_text(void)
+{
+    BYTE *r = WH(A_RENDERER); unsigned p; char m[2] = { 0, 0 };
+    memset(g_ic.text, 0, sizeof g_ic.text); g_in.len[0] = g_in.len[1] = 0;
+    in_s(0, PLUGIN_TITLE);
+    if (g_no_upscaler || g_dl.disabled) { in_s(0, " is not running, the game keeps its own resolution:"); in_s(1, g_dl.why ? g_dl.why : "see KCDDLSS.log next to the game's exe"); return; }
+    in_s(0, ": ");
+    if (g_cfg.mode == MODE_NATIVE) in_s(0, "off");
+    else {
+        in_s(0, g_cfg.mode >= 0 ? MODE_NAMES[g_cfg.mode] : "Auto");
+        if (r) { in_s(0, "  "); in_u(0, *(UINT *)(r + R_RENDER_W)); in_s(0, "x"); in_u(0, *(UINT *)(r + R_RENDER_H)); in_s(0, " -> "); in_u(0, *(UINT *)(r + R_NATIVE_W)); in_s(0, "x"); in_u(0, *(UINT *)(r + R_NATIVE_H)); }
+        p = preset_value(g_dl.quality); m[0] = p ? (char)('A' + p - 1) : 0;
+        in_s(0, g_mac ? "  MetalFX" : g_cfg.ngxdll[0] ? "  OptiScaler" : p ? "  model " : "  default model"); if (!g_mac && !g_cfg.ngxdll[0]) in_s(0, m);
+        if (g_cfg.sharpness > 0) { in_s(0, "  sharpening "); in_u(0, (unsigned)(g_cfg.sharpness * 100 + 0.5f)); in_s(0, "%"); }
+    }
+    in_u(1, (unsigned)g_in.fps); in_s(1, " fps");
+    if (g_cfg.fg) { if (g_in.made > 0) { in_s(1, ", "); in_u(1, (unsigned)(g_in.fps + g_in.made)); in_s(1, " with frame generation"); } else in_s(1, ", no generated frames now"); }
+}
+static void info_tick(void)   /* once a frame */
+{
+    DWORD now = GetTickCount(), dt = now - g_in.t0; g_in.n++;
+    if (dt < 500) return;
+    if (dt < 5000) { g_in.fps = (int)((g_in.n * 1000 + dt / 2) / dt); g_in.made = (int)(((g_fg.made - g_in.made0) * 1000 + dt / 2) / dt); if (g_in.made < 0) g_in.made = 0; }
+    g_in.t0 = now; g_in.n = 0; g_in.made0 = g_fg.made;
+}
+static int info_init(ID3D11Device *dev)
+{
+    HMODULE dc; PFN_D3DCompile compile; ID3D10Blob *v = NULL, *p = NULL, *err = NULL; D3D11_BUFFER_DESC bd; D3D11_BLEND_DESC b;
+    if (g_in.dev == dev) return !g_in.failed;
+    REL(g_in.vs); REL(g_in.ps); REL(g_in.cb); REL(g_in.bs); g_in.dev = dev; g_in.failed = 1;
+    dc = GetModuleHandleW(L"d3dcompiler_47.dll"); if (!dc) dc = LoadLibraryW(L"d3dcompiler_47.dll");
+    compile = dc ? (PFN_D3DCompile)(void *)GetProcAddress(dc, "D3DCompile") : NULL;
+    memset(&bd, 0, sizeof bd); bd.ByteWidth = sizeof(InfoConst); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    memset(&b, 0, sizeof b); b.RenderTarget[0].BlendEnable = TRUE; b.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA; b.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA; b.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    b.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO; b.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE; b.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; b.RenderTarget[0].RenderTargetWriteMask = 7;
+    memcpy(g_ic.font, FONT8X16, sizeof g_ic.font);
+    if (compile && SUCCEEDED(compile(INFO_HLSL, sizeof INFO_HLSL - 1, "kcd_dlss_info", NULL, NULL, "vs", "vs_5_0", (1 << 15), 0, &v, &err)) && v
+        && SUCCEEDED(compile(INFO_HLSL, sizeof INFO_HLSL - 1, "kcd_dlss_info", NULL, NULL, "ps", "ps_5_0", (1 << 15), 0, &p, &err)) && p
+        && SUCCEEDED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(v), ID3D10Blob_GetBufferSize(v), NULL, &g_in.vs))
+        && SUCCEEDED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(p), ID3D10Blob_GetBufferSize(p), NULL, &g_in.ps))
+        && SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_in.cb)) && SUCCEEDED(ID3D11Device_CreateBlendState(dev, &b, &g_in.bs))) g_in.failed = 0;
+    if (g_in.failed) LOG(log_s("info: the status line cannot be drawn"); if (err) { log_s(": "); log_s((const char *)ID3D10Blob_GetBufferPointer(err)); });
+    REL(v); REL(p); REL(err);
+    return !g_in.failed;
+}
+static void info_paint(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Resource *to, UINT w, UINT h)   /* the text in g_ic onto a picture of w x h */
+{
+    ID3D11RenderTargetView *rtv = NULL, *rt[1]; D3D11_VIEWPORT vp; ID3D11Buffer *cb[1]; int z = (int)(h + 540) / 1080, cols = g_in.len[0] > g_in.len[1] ? g_in.len[0] : g_in.len[1];
+    if (!info_init(dev) || FAILED(ID3D11Device_CreateRenderTargetView(dev, to, NULL, &rtv))) return;   /* the view is not kept: a held back buffer blocks a resize */
+    if (z < 1) z = 1;
+    g_ic.org[0] = g_ic.org[1] = (float)(8 * z); g_ic.org[2] = (float)z;
+    vp.TopLeftX = vp.TopLeftY = (float)(8 * z); vp.Width = (float)(cols * 8 * z); vp.Height = (float)(INFO_ROWS * 16 * z); vp.MinDepth = 0; vp.MaxDepth = 1;
+    if (vp.TopLeftX + vp.Width > (float)w) vp.Width = (float)w - vp.TopLeftX;
+    rt[0] = rtv; cb[0] = g_in.cb;
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_in.cb, 0, NULL, &g_ic, 0, 0);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, rt, NULL);
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    ID3D11DeviceContext_OMSetBlendState(ctx, g_in.bs, NULL, 0xffffffffu);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(ctx, g_in.vs, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(ctx, NULL, NULL, 0);
+    ID3D11DeviceContext_HSSetShader(ctx, NULL, NULL, 0);
+    ID3D11DeviceContext_DSSetShader(ctx, NULL, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, g_in.ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, cb);
+    ID3D11DeviceContext_Draw(ctx, 3, 0);
+    rt[0] = NULL; ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, rt, NULL);
+    ID3D11RenderTargetView_Release(rtv);
+}
+static void info_draw(BYTE *self)
+{
+    ID3D11Resource *bb; ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL; D3D11_TEXTURE2D_DESC d; CtxState st; DWORD now = GetTickCount(); int df = g_df_state;
+    int stuck = g_startup_done && g_cfg.mode != MODE_NATIVE && (g_no_upscaler || g_dl.disabled);
+    if (!stuck) g_in.notice = 0; else if (!g_in.notice) g_in.notice = now | 1;
+    if (!g_cfg.showinfo && !(stuck && now - g_in.notice < 20000)) return;
+    bb = back_buffer(self); if (!bb) return;
+    if (tex_desc(bb, &d)) {
+        ID3D11Resource_GetDevice(bb, &dev); if (dev) ID3D11Device_GetImmediateContext(dev, &ctx);
+        if (ctx) { g_df_state = 0; info_text(); ctx_save(ctx, &st); info_paint(dev, ctx, bb, d.Width, d.Height); ctx_restore(ctx, &st); g_df_state = df; ID3D11DeviceContext_Release(ctx); }
+        if (dev) ID3D11Device_Release(dev);
+    }
+    ID3D11Resource_Release(bb);
+}
+static void stretch_frame(BYTE *self, BYTE draw);
 static void hook_stretch(BYTE *self, BYTE draw)
+{
+    stretch_frame(self, draw);
+    if (draw && self == WH(A_RENDERER)) info_draw(self);
+}
+static void stretch_frame(BYTE *self, BYTE draw)
 {
     UINT rw, rh, nw, nh; int eq; static DWORD t_ne;
     g_df_state = 0;
@@ -3458,7 +3588,7 @@ static void hook_beginframe(BYTE *self)
             REL(dsrv);
         }
         if (g_reapply) { g_reapply = 0; mode_apply(g_cfg.mode, "resize"); }
-        frame_tick();
+        frame_tick(); info_tick();
         if (g_dl.feature && size_change_due()) g_dl_stale = 1;
         if (g_dl_stale && ctx_keep && g_dl.dev) {   /* free the feature before the game's own code below resizes the targets */
             ID3D11Device *dev = NULL; ID3D11DeviceContext_GetDevice(ctx_keep, &dev);
@@ -3617,7 +3747,7 @@ static void menu_fail(const char *why) { LOG(log_s("menu: " MENU_XML_NAME ": ");
 /* returns the parsed node (through *sret) or NULL = let the original call load the stock page */
 static void *menu_xml_load(void *sys, void **sret, const char *file, BYTE reuse)
 {
-    void *pak, *f, *res; char *src, *line; const char *nodes_end, *edges_end, *e, *e_start, *e_end; SIZE_T size, n, i; int unsupp = g_no_upscaler, fg = !g_no_upscaler && fg_available(), fg34 = fg && fg_multi(), k, prev;
+    void *pak, *f, *res; char *src, *line; const char *nodes_end, *edges_end, *e, *e_start, *e_end; SIZE_T size, n, i; int unsupp = g_no_upscaler, model = !unsupp && g_nv_seen && !g_cfg.ngxdll[0] && !g_mac /* FSR, XeSS and MetalFX have no DLSS models */, fg = !g_no_upscaler && fg_available(), fg34 = fg && fg_multi(), k, prev;
     SB out = { 0, 0, 0 };
     if (!WH(A_PCRYPAK) || !readable(WH(A_PCRYPAK), 8)) { menu_fail("pCryPak slot unreadable"); return NULL; }
     pak = *(void **)WH(A_PCRYPAK);
@@ -3646,11 +3776,12 @@ static void *menu_xml_load(void *sys, void **sret, const char *file, BYTE reuse)
     if (!out.p) { VirtualFree(src, 0, MEM_RELEASE); menu_fail("out of memory"); return NULL; }
     sb_mem(&out, src, (SIZE_T)(nodes_end - src));
     g_row_unsupp = unsupp;
-    sb_s(&out, MENU_NODES_A); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_MODE); sb_s(&out, MENU_NODES_B); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_PRESET); if (!unsupp) sb_s(&out, MENU_NODES_SHARP); if (fg) sb_s(&out, MENU_NODES_FG); if (fg34) sb_s(&out, MENU_NODES_FG34);
+    sb_s(&out, MENU_NODES_A); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_MODE); if (model) sb_s(&out, MENU_NODES_MODEL); if (!unsupp) sb_s(&out, MENU_NODES_SHARP); if (fg) sb_s(&out, MENU_NODES_FG); if (fg34) sb_s(&out, MENU_NODES_FG34);
     sb_mem(&out, nodes_end, (SIZE_T)(e_start - nodes_end));
     for (k = 1, prev = MENU_CHAIN_IDS[0]; k < (int)(sizeof MENU_CHAIN_IDS / sizeof MENU_CHAIN_IDS[0]); k++) {
         int id = MENU_CHAIN_IDS[k];
-        if (!unsupp && (id == MENU_UNSUPP_MODE || id == MENU_UNSUPP_PRESET)) continue;
+        if (!unsupp && id == MENU_UNSUPP_MODE) continue;
+        if (!model && id >= MENU_MODEL_FIRST && id <= MENU_MODEL_LAST) continue;
         if (unsupp && id >= MENU_SHARP_FIRST && id <= MENU_SHARP_LAST) continue;
         if (!fg && id >= MENU_FG_FIRST && id <= MENU_FG_LAST) continue;
         if (!fg34 && id >= MENU_FG_3X && id <= MENU_FG_LAST) continue;
@@ -3658,7 +3789,7 @@ static void *menu_xml_load(void *sys, void **sret, const char *file, BYTE reuse)
         prev = id;
     }
     sb_mem(&out, e_end, (SIZE_T)(edges_end - e_end));
-    sb_s(&out, MENU_EDGES_IO); if (!unsupp) sb_s(&out, MENU_EDGES_SHARP); if (fg) sb_s(&out, MENU_EDGES_FG);
+    sb_s(&out, MENU_EDGES_IO); if (model) sb_s(&out, MENU_EDGES_MODEL); if (!unsupp) sb_s(&out, MENU_EDGES_SHARP); if (fg) sb_s(&out, MENU_EDGES_FG);
     sb_mem(&out, edges_end, size - (SIZE_T)(edges_end - src));
     out.p[out.n] = 0; i = out.n;
     VirtualFree(src, 0, MEM_RELEASE);

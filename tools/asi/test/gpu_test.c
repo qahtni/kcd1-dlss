@@ -51,13 +51,30 @@ static void test_sharpen(void)
     t_out("note  gpu: edge 108|148 -> low "); t_num(px(dst, 31, 30, 0)); t_out("|"); t_num(px(dst, 32, 30, 0)); t_out(", high "); t_num(px(dst2, 31, 30, 0)); t_out("|"); t_num(px(dst2, 32, 30, 0)); t_out("; noisy pixel 90 -> "); t_num(px(dst2, 10, 10, 0)); t_out("\n");
     { ID3D11Texture2D *o = g_dl.out; IUnknown_AddRef((IUnknown *)o); ID3D11DeviceContext_ClearState(C); dl_release_feature(); T(g_dl.shp == NULL && g_dl.shprtv == NULL && g_dl.outsrv == NULL); T(IUnknown_Release((IUnknown *)o) == r0 - 1); }
 }
+static void test_info(void)   /* the status line: every pixel of a letter against the font, the rest of the picture untouched */
+{
+    static BYTE pic[900 * 540 * 4]; ID3D11Texture2D *t; int x, y, bad = 0, on = 0;
+    for (x = 0; x < (int)sizeof pic; x++) pic[x] = 100;
+    t = mktex(900, 540, D3D11_BIND_RENDER_TARGET, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, pic, 900 * 4);
+    g_cfg.mode = 2; g_cfg.sharpness = 0.6f; g_in.fps = 73; g_cfg.fg = 2; g_in.made = 70; info_text();
+    T(g_in.len[0] > 20 && g_in.len[0] < INFO_COLS); t_out("note  gpu: "); t_out(g_ic.text[0]); t_out("\n            "); t_out(g_ic.text[1]); t_out("\n");
+    info_paint(D, C, (ID3D11Resource *)t, 900, 540); readback((ID3D11Resource *)t, pic, 900 * 4);
+    for (y = 0; y < 32; y++) for (x = 0; x < g_in.len[1] * 8; x++) {
+        int ch = (BYTE)g_ic.text[y / 16][x / 8], want = ch >= 32 && (((const BYTE *)FONT8X16[ch - 32])[y & 15] >> (7 - (x & 7))) & 1, v = pic[((y + 8) * 900 + x + 8) * 4];
+        on += want; if (want ? v != 255 : v != 40) bad++;
+    }
+    T(bad == 0); T(on > 100);
+    for (bad = 0, y = 0; y < 540; y++) for (x = 0; x < 900; x++) if ((y < 8 || y >= 40 || x < 8 || x >= 8 + 8 * INFO_COLS) && pic[(y * 900 + x) * 4 + 1] != 100) bad++;
+    T(bad == 0); T(pic[(20 * 900 + 20) * 4 + 3] == 100);
+    g_no_upscaler = 1; g_dl.why = NULL; info_text(); T(g_in.len[1] > 10); g_no_upscaler = 0; g_cfg.fg = 0; ID3D11Texture2D_Release(t);
+}
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen();
+    test_sharpen(); test_info();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }

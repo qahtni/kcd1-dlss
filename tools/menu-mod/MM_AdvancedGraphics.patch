@@ -1,6 +1,6 @@
 --- MM_AdvancedGraphics.xml.orig
 +++ MM_AdvancedGraphics.xml
-@@ -472,0 +473,105 @@
+@@ -472,0 +473,102 @@
 +    <Node Id="980" Class="UI:Functions:MainMenu:AddChoicesButton" pos="-740,-970,0" flags="0">
 +      <Inputs instanceID="-1" buttonId="SW_DLSS" containerIndex="0" uiText="DLSS / Upscaling" tooltip="Quality: best for 1080p and 1440p. Performance: fastest, best for 4K. DLAA: native resolution, the best picture, slower. Off: the game's own picture." disable="0" sound="" />
 +    </Node>
@@ -38,16 +38,13 @@
 +      <Inputs instanceID="-1" id="SW_DLSS" containerIndex="0" />
 +    </Node>
 +    <Node Id="991" Class="UI:Functions:MainMenu:AddChoicesButton" pos="-740,-900,0" flags="0">
-+      <Inputs instanceID="-1" buttonId="SW_DLSSPRESET" containerIndex="0" uiText="DLSS Model" tooltip="Transformer: sharper and steadier (DLSS 4). CNN: the older DLSS 3 look, a little faster. No effect with FSR or XeSS." disable="0" sound="" />
++      <Inputs instanceID="-1" buttonId="SW_DLSSPRESET" containerIndex="0" uiText="DLSS Model" tooltip="Transformer: sharper and steadier (DLSS 4). CNN: the older DLSS 3 look, a little faster." disable="0" sound="" />
 +    </Node>
 +    <Node Id="992" Class="UI:Functions:MainMenu:AddChoiceOption" pos="-440,-900,0" flags="0">
 +      <Inputs instanceID="-1" choiceId="0" buttonId="SW_DLSSPRESET" containerIndex="0" uiText="Transformer" tooltip="" disable="0" />
 +    </Node>
 +    <Node Id="993" Class="UI:Functions:MainMenu:AddChoiceOption" pos="-140,-900,0" flags="0">
 +      <Inputs instanceID="-1" choiceId="1" buttonId="SW_DLSSPRESET" containerIndex="0" uiText="CNN" tooltip="" disable="0" />
-+    </Node>
-+    <Node Id="994" Class="UI:Functions:MainMenu:AddChoiceOption" pos="160,-900,0" flags="0">
-+      <Inputs instanceID="-1" choiceId="2" buttonId="SW_DLSSPRESET" containerIndex="0" uiText="Unsupported" tooltip="" disable="0" />
 +    </Node>
 +    <Node Id="995" Class="Debug:ConsoleVariable" pos="1510,1260,0" flags="0">
 +      <Inputs CVar="r_DLSSPreset" Value="0" />
@@ -106,7 +103,7 @@
 +    <Node Id="1004" Class="UI:Functions:MainMenu:GetChoice" pos="760,5770,0" flags="0">
 +      <Inputs instanceID="-1" id="SW_DLSSFG" containerIndex="0" />
 +    </Node>
-@@ -787 +892,24 @@
+@@ -787 +889,23 @@
 -    <Edge nodeIn="557" nodeOut="824" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="980" nodeOut="824" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="981" nodeOut="980" portIn="Call" portOut="OnCall" enabled="1" />
@@ -120,8 +117,7 @@
 +    <Edge nodeIn="991" nodeOut="987" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="992" nodeOut="991" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="993" nodeOut="992" portIn="Call" portOut="OnCall" enabled="1" />
-+    <Edge nodeIn="994" nodeOut="993" portIn="Call" portOut="OnCall" enabled="1" />
-+    <Edge nodeIn="1007" nodeOut="994" portIn="Call" portOut="OnCall" enabled="1" />
++    <Edge nodeIn="1007" nodeOut="993" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1008" nodeOut="1007" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1009" nodeOut="1008" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1010" nodeOut="1009" portIn="Call" portOut="OnCall" enabled="1" />
@@ -132,7 +128,7 @@
 +    <Edge nodeIn="1005" nodeOut="1001" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1006" nodeOut="1005" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="557" nodeOut="1006" portIn="Call" portOut="OnCall" enabled="1" />
-@@ -847,0 +976,28 @@
+@@ -847,0 +972,28 @@
 +    <Edge nodeIn="988" nodeOut="146" portIn="Get" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="989" nodeOut="988" portIn="Call" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="989" nodeOut="988" portIn="choiceId" portOut="CurValue" enabled="1" />

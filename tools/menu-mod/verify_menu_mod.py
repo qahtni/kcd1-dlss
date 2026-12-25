@@ -27,7 +27,7 @@ ROWS = [  # button, cvar, uiText, choices, previous row, next row, reset value
      [("0", "Off"), ("7", "DLAA"), ("1", "Ultra Quality"), ("2", "Quality"), ("3", "Balanced"), ("4", "Performance"), ("5", "Ultra Perf"), ("6", "Unsupported")],
      "SW_AA", "SW_DLSSPRESET", "4"),
     ("SW_DLSSPRESET", "r_DLSSPreset", "DLSS Model",
-     [("0", "Transformer"), ("1", "CNN"), ("2", "Unsupported")],
+     [("0", "Transformer"), ("1", "CNN")],
      "SW_DLSS", "SW_DLSSSHARP", "0"),
     ("SW_DLSSSHARP", "r_DLSSSharpness", "Sharpening", [("0", "Off"), ("1", "Low"), ("2", "Medium"), ("3", "High")], "SW_DLSSPRESET", "SW_DLSSFG", "0"),
     ("SW_DLSSFG", "r_DLSSFrameGen", "Frame Generation", [("0", "Off"), ("2", "2x"), ("3", "3x"), ("4", "4x")], "SW_DLSSSHARP", "SW_OD", "0"),

@@ -290,7 +290,7 @@ def main():
         p.ok("all Inputs attribute names on the %d new nodes exist for the same Class elsewhere" % len(new_ids))
 
     print("== row consistency")
-    ROWS = {"SW_DLSS": (["0", "1", "2", "3", "4", "5", "6", "7"], "r_DLSSMode"), "SW_DLSSPRESET": (["0", "1", "2"], "r_DLSSPreset"), "SW_DLSSFG": (["0", "2", "3", "4"], "r_DLSSFrameGen"), "SW_DLSSSHARP": (["0", "1", "2", "3"], "r_DLSSSharpness")}
+    ROWS = {"SW_DLSS": (["0", "1", "2", "3", "4", "5", "6", "7"], "r_DLSSMode"), "SW_DLSSPRESET": (["0", "1"], "r_DLSSPreset"), "SW_DLSSFG": (["0", "2", "3", "4"], "r_DLSSFrameGen"), "SW_DLSSSHARP": (["0", "1", "2", "3"], "r_DLSSSharpness")}
     rows = [i for i in new_ids if cls[i] == "UI:Functions:MainMenu:AddChoicesButton"]
     btns = sorted(nodes[i].find("Inputs").get("buttonId") for i in rows)
     if btns != sorted(ROWS):
