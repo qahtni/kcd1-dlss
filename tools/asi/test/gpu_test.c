@@ -93,6 +93,8 @@ static void test_motion(void)   /* VelocityDilate: hair is repaired, a still per
     M[12] = 0.02f; box(20, 28, 4, 60, 2.0f, 0.02f, 0); box(28, 34, 4, 60, 1.0f, 0.03f, 0);
     ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)v, 0, NULL, t_v, W * 2, 0); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)z, 0, NULL, t_z, W * 4, 0);
     mv_pass(D, C, zs, vs, W, W, M, W, W); readback((ID3D11Resource *)g_dl.mv, t_o, W * 4); T(mvis(27, 30, 0.02f, 0)); T(mvis(2, 30, 0.02f, 0)); T(mvis(30, 30, 0.03f, 0));
+    M[12] = 0.053f; box(20, 28, 4, 60, 2.0f, 0.053f, 0); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)v, 0, NULL, t_v, W * 2, 0); mv_pass(D, C, zs, vs, W, W, M, W, W); readback((ID3D11Resource *)g_dl.mv, t_o, W * 4);
+    T(half(t_o[(30 * W + 24) * 2]) == half(t_o[(30 * W + 2) * 2]) && half(t_o[(30 * W + 24) * 2 + 1]) == 0);   /* exactly the camera's, no rounding error */
     ID3D11DeviceContext_ClearState(C); REL(zs); REL(vs); REL(z); REL(v); REL(g_mv.rtv); g_mv.rtv_of = NULL; REL(g_dl.mv); g_prev_proj[14] = 0;
 }
 void gpu_entry(void)

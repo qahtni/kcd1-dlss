@@ -1333,7 +1333,9 @@ static const char MV_HLSL[] =
 "        if (wn < wc - tol && (still || !part(own, v))) continue;\n"
 "        bl = l; best = v;\n"
 "      }\n"
-"      if (pad > 0) return (best - mv) * size; mv = best; }\n"
+"      if (pad > 0) return (best - mv) * size;\n"
+"      float2 cp = mv * size; if (dot(cp, cp) < 4 || any(abs(best - mv) > qe(mv))) mv = best; }\n"   /* an object that stands still while the camera pans: the camera's exact vector, not its 8-bit copy (up to 3 pixels off) */
+
 "    else if (pad > 0) return float2(0, 0);\n"
 "  }\n"
 "  return mv * size;\n"
@@ -1919,10 +1921,49 @@ static void cam_pos(const float *V, float *c)
     for (k = 0; k < 3; k++) c[k] = -(V[12] * V[k * 4 + 0] + V[13] * V[k * 4 + 1] + V[14] * V[k * 4 + 2]);
 }
 static void cam_lost(void) { if (g_have_prev) g_dl.reset = 1; g_have_prev = 0; }   /* one reset now, one when the camera is back; in between the picture may settle */
+/* 1.2.0: is this frame a camera cut? Dialogues and cutscenes jump between places a few metres apart (until 1.1.0 only 25 m counted, so the last
+ * shot shone through the new one). d = the camera's step in metres, dt = seconds since the last frame. What counts is the part of the step that
+ * the movement so far does not explain: riding, falling and jumping stay near 0. Turning alone is no cut (the reprojection handles it).
+ * After a hitch the game's step and the time on this thread can be a frame apart, therefore two speeds and a range of times.
+ * A false alarm costs one frame without history, a missed cut several with ghosts of the old picture. */
+static float g_cam_v[2][3], g_cam_dt[2]; static int g_cam_skip = 1; static LARGE_INTEGER g_cam_t;
+static float cam_time(void)
+{
+    LARGE_INTEGER t, f; float dt = 0.016f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+    if (g_cam_t.QuadPart && f.QuadPart) dt = (float)(t.QuadPart - g_cam_t.QuadPart) / (float)f.QuadPart;
+    g_cam_t = t; return dt < 0.001f ? 0.001f : dt > 0.1f ? 0.1f : dt;
+}
+static int cam_cut(const float *V, const float *P, const float *d, float dt)   /* d = NULL: there was no camera in the last frame */
+{
+    float lo = dt, hi = dt, lim, s2, m2, turn = 0, z; int i, k, cut = 0;
+    for (i = 0; i < 2; i++) { if (g_cam_dt[i] > hi) hi = g_cam_dt[i]; if (g_cam_dt[i] > 0 && g_cam_dt[i] < lo) lo = g_cam_dt[i]; }
+    g_cam_dt[1] = g_cam_dt[0]; g_cam_dt[0] = dt;
+    if (!d) { memset(g_cam_v, 0, sizeof g_cam_v); g_cam_skip = 1; return 0; }
+    m2 = s2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    for (i = 0; i < 2; i++) {
+        const float *v = g_cam_v[i]; float vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2], t, m = 0;
+        if (vv < 1e-6f) continue;
+        t = (d[0] * v[0] + d[1] * v[1] + d[2] * v[2]) / vv; if (t < lo) t = lo; if (t > hi * 1.5f) t = hi * 1.5f;
+        for (k = 0; k < 3; k++) { float q = d[k] - v[k] * t; m += q * q; }
+        if (m < m2) m2 = m;
+    }
+    for (k = 0; k < 3; k++) turn += V[k * 4 + 2] * g_prev_view[k * 4 + 2];
+    z = g_prev_proj[5] != 0 ? P[5] / g_prev_proj[5] : 1.0f; lim = 0.6f + 5.0f * hi;
+    if (s2 >= 25.0f * 25.0f) cut = 1;
+    else if (!g_cam_skip)                                         /* the frame after a cut only learns the new speed */
+        cut = (s2 > lim * lim && m2 > lim * lim)                  /* another speaker */
+           || (s2 > 0.16f && m2 > 0.16f && turn < 0.906f)         /* 40 cm and 25 degrees at once: the reverse shot */
+           || z > 1.25f || z < 0.8f;                              /* another lens on the same axis */
+    for (k = 0; k < 3; k++) { g_cam_v[1][k] = cut ? 0 : g_cam_v[0][k]; g_cam_v[0][k] = cut ? 0 : d[k] / dt; }
+    g_cam_skip = cut;
+    if (DBG && cut) { static unsigned n; if (++n <= 200) LOG(log_s("mv: camera cut "); log_u(n); log_s(": step "); log_i((int)(s2 * 100)); log_s(" unexplained "); log_i((int)(m2 * 100)); log_s(" (m2 x100), turn cos x1000 "); log_i((int)(turn * 1000));
+                                          log_s(", zoom x1000 "); log_i((int)(z * 1000)); log_s(", ms "); log_i((int)(dt * 1000)); log_s(", frame "); log_u(g_dl.frames)); }
+    return cut;
+}
 static int get_view_proj(BYTE *self, float *viewProjCur, float *viewProjPrev)
 {
     const float *V = (const float *)WH(A_POST_VIEW), *P = (const float *)WH(A_POST_PROJ);
-    float dx, dy, dz, jump, cur[3]; int ok = 0;
+    float d[3], cur[3], dt; int ok = 0;
     (void)self;
     if (!V || !P || !readable((const BYTE *)V, 64) || !readable((const BYTE *)P, 64)) { cam_lost(); return 0; }
     if (P[0] == 0 || P[5] == 0 || P[14] == 0) { cam_lost(); if (g_dl.frames < 2) LOG(log_s("mv: projection snapshot not a perspective matrix (p00/p11/p32 zero): zero vectors")); return 0; }
@@ -1931,14 +1972,11 @@ static int get_view_proj(BYTE *self, float *viewProjCur, float *viewProjPrev)
                              log_s(" p32 "); log_i((int)(P[14] * 1000)); log_s(" (milli); view row3 "); log_i((int)V[12]); log_s(" "); log_i((int)V[13]); log_s(" "); log_i((int)V[14]); log_s(", camera "); log_i((int)cur[0]); log_s(" "); log_i((int)cur[1]); log_s(" "); log_i((int)cur[2]));
     /* camera world position c = -t * R^T (row-vector view matrix: p_view = p_world * R + t). The raw translation row
      * is -c*R and swings with every rotation when the camera is kilometres from the origin (0.3.1 bug: a reset per turn). */
+    dt = cam_time();
     if (g_have_prev) {
-        static unsigned int cuts;
-        dx = cur[0] - g_prev_cam[0]; dy = cur[1] - g_prev_cam[1]; dz = cur[2] - g_prev_cam[2]; jump = dx * dx + dy * dy + dz * dz;
-        if (jump < 25.0f * 25.0f) {                       /* a jump of 25 m or more in one frame = camera cut */
-            m4_mul(viewProjCur, V, P); m4_mul(viewProjPrev, g_prev_view, g_prev_proj); ok = 1;
-        } else { g_dl.reset = 1; if (++cuts <= 6) LOG(log_s("mv: camera cut ("); log_i((int)cur[0]); log_s(" "); log_i((int)cur[1]); log_s(" "); log_i((int)cur[2]); log_s(" from ");
-                                                       log_i((int)g_prev_cam[0]); log_s(" "); log_i((int)g_prev_cam[1]); log_s(" "); log_i((int)g_prev_cam[2]); log_s("): DLSS reset")); }
-    } else { g_dl.reset = 1; }
+        d[0] = cur[0] - g_prev_cam[0]; d[1] = cur[1] - g_prev_cam[1]; d[2] = cur[2] - g_prev_cam[2];
+        if (!cam_cut(V, P, d, dt)) { m4_mul(viewProjCur, V, P); m4_mul(viewProjPrev, g_prev_view, g_prev_proj); ok = 1; } else g_dl.reset = 1;
+    } else { g_dl.reset = 1; cam_cut(V, P, NULL, dt); }
     memcpy(g_prev_cam, cur, sizeof cur);
     memcpy(g_prev_view, V, 64); memcpy(g_prev_proj, P, 64); g_have_prev = 1;
     return ok;

@@ -132,6 +132,27 @@ static void test_page(void)
     EQ(page_rows(1, 0, 0, 0), 9);    /* no upscaler: the mode row with Unsupported */
     g_no_upscaler = 0;
 }
+/* camera cuts: n frames of steady movement, then one step */
+static float t_view[16], t_projm[16];
+static void cam_ride(float speed, float dt, int n) { float d[3] = { 0 }; int k; for (k = 0; k < 16; k++) g_prev_view[k] = t_view[k] = k % 5 == 0; memset(t_projm, 0, 64); t_projm[5] = 1.7f; memcpy(g_prev_proj, t_projm, 64); cam_cut(t_view, t_projm, NULL, dt); d[0] = speed * dt; while (n--) EQ(cam_cut(t_view, t_projm, d, dt), 0); }
+static int cam_step(float x, float y, float z, float dt) { float d[3]; d[0] = x; d[1] = y; d[2] = z; return cam_cut(t_view, t_projm, d, dt); }
+static void t_cuts(void)
+{
+    static const float DT[4] = { 0.05f, 0.033f, 0.0167f, 0.007f }; int i;
+    for (i = 0; i < 4; i++) {
+        float dt = DT[i];
+        cam_ride(0, dt, 5); EQ(cam_step(0, 1.5f, 0, dt), 1); EQ(cam_step(0, 0, 0, dt), 0); EQ(cam_step(0, -1.5f, 0, dt), 1);   /* speakers 1.5 m apart, there and back */
+        cam_ride(15, dt, 20); EQ(cam_step(0, 15 * dt, 0, dt), 0); EQ(cam_step(0, 0, 0, dt), 0);                                    /* gallop, a turn, a stop */
+        cam_ride(15, dt, 20); EQ(cam_step(15 * dt, 0, 0, 0.1f), 0); EQ(cam_step(1.5f, 0, 0, dt), 0); EQ(cam_step(15 * dt, 0, 0, dt), 0);   /* a hitch: the long step comes a frame late */
+        cam_ride(15, dt, 20); EQ(cam_step(1.5f, 0, 0, 0.1f), 0); EQ(cam_step(15 * dt, 0, 0, dt), 0);                               /* or at once */
+        cam_ride(0, dt, 5); { float v = 0; int n; for (n = 0; n < 40; n++) { v += 9.8f * dt; EQ(cam_step(0, 0, -v * dt, dt), 0); } }   /* falling */
+        cam_ride(0, dt, 5); g_prev_view[2] = 1; g_prev_view[10] = 0; EQ(cam_step(0.3f, 0, 0, dt), 0); EQ(cam_step(0, 0.5f, 0, dt), 1);     /* a mouse flick; a reverse shot */
+        cam_ride(0, dt, 5); g_prev_proj[5] = 1.7f / 1.07f; EQ(cam_step(0, 0, 0, dt), 0); g_prev_proj[5] = 1.1f; EQ(cam_step(0, 0, 0, dt), 1);     /* zoom; another lens */
+        cam_ride(0, dt, 5); EQ(cam_step(300, 0, 0, dt), 1);                                                                        /* fast travel */
+    }
+    memset(g_prev_view, 0, 64); memset(g_prev_proj, 0, 64);
+}
+
 void game_entry(void)
 {
     static BYTE renderer[0x10000]; int i;
@@ -140,7 +161,7 @@ void game_entry(void)
     cv_vt[2] = cv_get; cv_vt[7] = cv_seti; cv_vt[8] = cv_setf; cv_vt[9] = cv_sets; cv_vt[10] = cv_sets; cv_vt[14] = cv_type; con_vt[CON_SLOT_REGISTERINT] = con_reg; con_vt[23] = con_get; con_vt[35] = con_exec;
     g_wh_base = renderer; WH(A_CONSOLE) = (BYTE *)&con_ptr; WH(A_RENDERER) = renderer; WH(A_FN_ATTR_SETI) = (BYTE *)pr_set; WH(A_FN_ATTR_GETI) = (BYTE *)pr_get;
     g_orig_setload = game_load; g_orig_setsave = game_save; g_cfg.prereq = 1; g_cfg.dlss = 1; g_cfg.gifull = 0; g_cfg.menurows = 1;
-    test_sizes(); test_menu(); test_page();
+    test_sizes(); test_menu(); test_page(); t_cuts();
     t_out(t_fail ? "FAIL  game test: " : "ok    game test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }
