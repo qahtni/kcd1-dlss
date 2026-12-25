@@ -1012,6 +1012,7 @@ typedef struct {
     ID3D11Buffer *vb[16], *ib; UINT vb_stride[16], vb_off[16], ib_off; DXGI_FORMAT ib_fmt;
     ID3D11BlendState *bs; FLOAT bf[4]; UINT smask; ID3D11DepthStencilState *dss; UINT sref; ID3D11RasterizerState *rs;
     ID3D11InputLayout *il; D3D11_PRIMITIVE_TOPOLOGY topo; ID3D11Predicate *pred; BOOL pred_val;
+    int sc_on;
 } CtxState;
 #define REL(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
 
@@ -1026,9 +1027,17 @@ static void stage_release(StageState *st)
     for (i = 0; i < NCB; i++) REL(st->cb[i]);
     for (i = 0; i < NSS; i++) REL(st->ss[i]);
 }
+static int g_sc_raw, g_sc_on;    /* raw: ctx_restore puts bindings back, nothing is exchanged; on: the bound target takes biased samplers */
+#if DBG
+static int g_sc_wide; 
+#define SC_WIDE g_sc_wide         /* debug build, console command `scwide 1`: the rule of 1.1.0, to compare pictures */
+#else
+#define SC_WIDE 0
+#endif
+static float g_sc_bias;          /* mip bias in effect this frame (0 = none) */
 static void ctx_save(ID3D11DeviceContext *c, CtxState *s)
 {
-    memset(s, 0, sizeof *s);
+    memset(s, 0, sizeof *s); s->sc_on = g_sc_on;
     ID3D11DeviceContext_OMGetRenderTargets(c, 8, s->rtv, &s->dsv);
     s->nvp = 16; ID3D11DeviceContext_RSGetViewports(c, &s->nvp, s->vp);
     s->nsc = 16; ID3D11DeviceContext_RSGetScissorRects(c, &s->nsc, s->sc);
@@ -1050,12 +1059,11 @@ static void ctx_save(ID3D11DeviceContext *c, CtxState *s)
     ID3D11DeviceContext_IAGetPrimitiveTopology(c, &s->topo);
     ID3D11DeviceContext_GetPredication(c, &s->pred, &s->pred_val);
 }
-static float g_sc_bias;          /* mip bias in effect this frame (0 = none) */
 static int g_dl_good;            /* DLSS has given at least one picture in this session */
 static void ctx_restore(ID3D11DeviceContext *c, CtxState *s)
 {
-    int i; float bias = g_sc_bias;
-    g_sc_bias = 0;   /* our own sampler hooks: put back exactly what was bound */
+    int i;
+    g_sc_raw = 1;   /* our own hooks: put back exactly what was bound */
     /* unbind everything first so that no resource is bound as input and output at the same time while rebinding */
     { ID3D11UnorderedAccessView *nul[8] = { 0 }; ID3D11RenderTargetView *nrt[8] = { 0 };
       ID3D11DeviceContext_CSSetUnorderedAccessViews(c, 0, 8, nul, NULL); ID3D11DeviceContext_OMSetRenderTargets(c, 8, nrt, NULL); }
@@ -1085,7 +1093,7 @@ static void ctx_restore(ID3D11DeviceContext *c, CtxState *s)
     stage_release(&s->vs_st); stage_release(&s->hs_st); stage_release(&s->ds_st); stage_release(&s->gs_st); stage_release(&s->ps_st); stage_release(&s->cs_st);
     REL(s->cs); REL(s->ps); REL(s->vs); REL(s->gs); REL(s->hs); REL(s->ds); REL(s->ib);
     REL(s->bs); REL(s->dss); REL(s->rs); REL(s->il); REL(s->pred);
-    g_sc_bias = bias;
+    g_sc_raw = 0; g_sc_on = s->sc_on;
 }
 
 static float halton(unsigned int i, unsigned int b) { float f = 1.0f, r = 0.0f; while (i) { f /= (float)b; r += f * (float)(i % b); i /= b; } return r; }
@@ -2596,6 +2604,9 @@ static void exec_commands(char *p, const char *src)
         if (streq(name, "dlss")) { g_cfg.dlss = (int)parse_num(val); dl_drop_feature(); LOG(log_s("exec("); log_s(src); log_s("): DLSS evaluate "); log_i(g_cfg.dlss)); continue; }
 #endif
         if (streq(name, "sharpen")) { g_cfg.sharpness = parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): sharpening "); log_i((int)(g_cfg.sharpness * 100)); log_s("%")); continue; }
+#if DBG
+        if (streq(name, "scwide")) { g_sc_wide = (int)parse_num(val); LOG(log_s("exec: mip bias rule "); log_s(g_sc_wide ? "of 1.1.0" : "of 1.2.0")); continue; }
+#endif
         if (streq(name, "vdil")) { g_vdil = (int)parse_num(val); g_dl.reset = 1; g_dl.hold = 5; LOG(log_s("exec("); log_s(src); log_s("): object velocity dilation radius "); log_i(g_vdil)); continue; }
 #if DBG   /* development tools */
         if (streq(name, "jtest")) { int n = (int)parse_num(val); if (n < 1) n = 16; if (n > JT_MAX) n = JT_MAX; g_jt.n = 0; g_jt.want = n; LOG(log_s("exec("); log_s(src); log_s("): jitter test, "); log_i(n); log_s(" frames")); continue; }
@@ -3304,7 +3315,6 @@ static float mip_bias_now(void)
 #define SC_MAX 512
 static struct { ID3D11SamplerState *orig, *biased; float bias; } g_sc[SC_MAX];
 static int g_sc_n; static CRITICAL_SECTION g_sc_cs; static int g_sc_cs_init;
-static int g_rt_native;          /* the bound render target is native-sized (post-upscale / UI) */
 static int g_post_up;            /* DLAA: 1 from the upscale to the next frame start (everything is native-sized there, so the size says nothing) */
 static unsigned int g_sc_subst;  /* biased bind calls (diagnostic) */
 typedef void (STDMETHODCALLTYPE *PFN_SetSamplers)(ID3D11DeviceContext *, UINT, UINT, ID3D11SamplerState *const *);
@@ -3320,9 +3330,9 @@ static ID3D11SamplerState *sc_get(ID3D11DeviceContext *ctx, ID3D11SamplerState *
 {
     int i; D3D11_SAMPLER_DESC d; ID3D11Device *dev = NULL; ID3D11SamplerState *b = NULL; HRESULT hr;
     for (i = 0; i < g_sc_n; i++) {
-        if (g_sc[i].biased == s) return s;   /* already a twin */
-        if (g_sc[i].orig == s) break;
+        if (g_sc[i].biased == s || g_sc[i].orig == s) break;
     }
+    if (i < g_sc_n) s = g_sc[i].orig;   /* a twin counts as its original: it may carry an old bias */
     if (i < g_sc_n && g_sc[i].biased && g_sc[i].bias == bias) return g_sc[i].biased;
     ID3D11SamplerState_GetDesc(s, &d);
     d.MipLODBias += bias;
@@ -3339,15 +3349,25 @@ static ID3D11SamplerState *sc_get(ID3D11DeviceContext *ctx, ID3D11SamplerState *
     g_sc[g_sc_n].orig = s; g_sc[g_sc_n].biased = b; g_sc[g_sc_n].bias = bias; g_sc_n++;
     return b;
 }
+/* 1.2.0: only the pixel stage, and only while the scene itself is drawn: a depth buffer is bound and the target has the render size.
+ * Until 1.1.0 every stage and every target but the native-sized ones: passes that pick a mip level on purpose (light cones, mip chains,
+ * compute) read one or two levels too sharp, because the bias also counts when the shader names the level itself. */
+static ID3D11SamplerState *sc_pick(ID3D11DeviceContext *ctx, ID3D11SamplerState *s)   /* inside g_sc_cs */
+{
+    int i;
+    if (!s) return NULL;
+    if (g_sc_on && g_sc_bias != 0) return sc_get(ctx, s, g_sc_bias);
+    for (i = 0; i < g_sc_n; i++) if (g_sc[i].biased == s) return g_sc[i].orig;
+    return s;
+}
 static void sc_set(int stage, ID3D11DeviceContext *ctx, UINT start, UINT n, ID3D11SamplerState *const *pp)
 {
-    ID3D11SamplerState *sub[16]; UINT i; float bias = g_sc_bias;
-    int h = ctxh_find(ctx);
-    if (bias == 0 || g_rt_native || !pp || n == 0 || n > 16) { g_ctxh[h].ss[stage](ctx, start, n, pp); return; }
+    ID3D11SamplerState *sub[16]; UINT i; int h = ctxh_find(ctx);
+    if (g_sc_raw || !pp || n == 0 || n > 16 || (stage != 0 && !SC_WIDE)) { g_ctxh[h].ss[stage](ctx, start, n, pp); return; }
     EnterCriticalSection(&g_sc_cs);
-    for (i = 0; i < n; i++) sub[i] = pp[i] ? sc_get(ctx, pp[i], bias) : NULL;
+    for (i = 0; i < n; i++) sub[i] = sc_pick(ctx, pp[i]);
     LeaveCriticalSection(&g_sc_cs);
-    g_sc_subst++;
+    if (g_sc_on && g_sc_bias != 0) g_sc_subst++;
     g_ctxh[h].ss[stage](ctx, start, n, sub);
 }
 static void STDMETHODCALLTYPE my_PSSetSamplers(ID3D11DeviceContext *c, UINT s, UINT n, ID3D11SamplerState *const *p) { sc_set(0, c, s, n, p); }
@@ -3356,16 +3376,26 @@ static void STDMETHODCALLTYPE my_GSSetSamplers(ID3D11DeviceContext *c, UINT s, U
 static void STDMETHODCALLTYPE my_HSSetSamplers(ID3D11DeviceContext *c, UINT s, UINT n, ID3D11SamplerState *const *p) { sc_set(3, c, s, n, p); }
 static void STDMETHODCALLTYPE my_DSSetSamplers(ID3D11DeviceContext *c, UINT s, UINT n, ID3D11SamplerState *const *p) { sc_set(4, c, s, n, p); }
 static void STDMETHODCALLTYPE my_CSSetSamplers(ID3D11DeviceContext *c, UINT s, UINT n, ID3D11SamplerState *const *p) { sc_set(5, c, s, n, p); }
-static void rt_track(ID3D11RenderTargetView *const *rtvs, UINT n)
+static void rt_track(ID3D11DeviceContext *c, ID3D11RenderTargetView *const *rtvs, UINT n, ID3D11DepthStencilView *ds)
 {
-    ID3D11Resource *res = NULL; D3D11_TEXTURE2D_DESC d; UINT nw, nh; int native = 0;
-    if (!rtvs || !n || !rtvs[0] || !g_wh_base || !WH(A_RENDERER)) { g_rt_native = 0; return; }
-    nw = *(UINT *)(WH(A_RENDERER) + R_NATIVE_W); nh = *(UINT *)(WH(A_RENDERER) + R_NATIVE_H);
-    ID3D11RenderTargetView_GetResource(rtvs[0], &res);
-    if (res && tex_desc(res, &d) && nw && d.Width == nw && d.Height == nh) native = 1;
-    REL(res);
-    if (g_cfg.mode == MODE_DLAA && g_bf_on && !g_post_up) native = 0;
-    g_rt_native = native;
+    ID3D11Resource *res = NULL; D3D11_TEXTURE2D_DESC d; BYTE *r = g_wh_base ? WH(A_RENDERER) : NULL; int on = 0, wide = 1, color = rtvs && n && rtvs[0];
+    if (g_sc_raw) return;
+    if (r && (color || ds)) {
+        if (color) ID3D11RenderTargetView_GetResource(rtvs[0], &res); else ID3D11DepthStencilView_GetResource(ds, &res);
+        if (res && tex_desc(res, &d)) {
+            on = ds && d.Width == *(UINT *)(r + R_RENDER_W) && d.Height == *(UINT *)(r + R_RENDER_H)
+                 && !(d.Width == *(UINT *)(r + R_NATIVE_W) && d.Height == *(UINT *)(r + R_NATIVE_H) && !(g_cfg.mode == MODE_DLAA && g_bf_on && !g_post_up));   /* DLAA: the size is the same before and after the upscale */
+            if (SC_WIDE) wide = !(color && d.Width == *(UINT *)(r + R_NATIVE_W) && d.Height == *(UINT *)(r + R_NATIVE_H) && !(g_cfg.mode == MODE_DLAA && g_bf_on && !g_post_up));
+        }
+        REL(res);
+    }
+    if (SC_WIDE) on = wide;
+    if (on == g_sc_on) return;
+    g_sc_on = on;
+    if (g_sc_bias != 0 || g_sc_n) {   /* the game does not bind a sampler again that is bound already: exchange them here */
+        ID3D11SamplerState *cur[16] = { 0 }; int i;
+        ID3D11DeviceContext_PSGetSamplers(c, 0, 16, cur); sc_set(0, c, 0, 16, cur); for (i = 0; i < 16; i++) REL(cur[i]);
+    }
 }
 /* BUG-9: find the game's depth fill after the stretch by its state, run dm_fix once it has been drawn */
 static void STDMETHODCALLTYPE my_OMSetDS(ID3D11DeviceContext *c, ID3D11DepthStencilState *ds, UINT ref)
@@ -3375,9 +3405,9 @@ static void STDMETHODCALLTYPE my_OMSetDS(ID3D11DeviceContext *c, ID3D11DepthSten
     if (g_df_state == 1 && ds) { D3D11_DEPTH_STENCIL_DESC fd; ID3D11DepthStencilState_GetDesc(ds, &fd);
         if (fd.DepthEnable && fd.DepthFunc == D3D11_COMPARISON_ALWAYS && fd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL && !fd.StencilEnable) g_df_state = 2; }
 }
-static void STDMETHODCALLTYPE my_OMSetRT(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, ID3D11DepthStencilView *ds) { rt_track(rt, n); g_tick_ctx = c; frame_tick(); g_ctxh[ctxh_find(c)].omrt(c, n, rt, ds); }
+static void STDMETHODCALLTYPE my_OMSetRT(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, ID3D11DepthStencilView *ds) { rt_track(c, rt, n, ds); g_tick_ctx = c; frame_tick(); g_ctxh[ctxh_find(c)].omrt(c, n, rt, ds); }
 static void STDMETHODCALLTYPE my_OMSetRTUAV(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, ID3D11DepthStencilView *ds, UINT us, UINT nu, ID3D11UnorderedAccessView *const *uav, const UINT *ic)
-{ if (n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) rt_track(rt, n); g_ctxh[ctxh_find(c)].omrtuav(c, n, rt, ds, us, nu, uav, ic); }
+{ if (n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) rt_track(c, rt, n, ds); g_ctxh[ctxh_find(c)].omrtuav(c, n, rt, ds, us, nu, uav, ic); }
 static const WCHAR *mod_name(ULONG_PTR addr, ULONG_PTR *base, WCHAR *buf, int n);
 static void log_mod(ULONG_PTR a) { ULONG_PTR base; WCHAR nm[MAX_PATH]; const WCHAR *bn = mod_name(a, &base, nm, MAX_PATH); if (bn) { log_w(bn); log_s("+"); log_x(a - base); } else log_x(a); }
 static HMODULE mod_of(void *fn) { HMODULE m = NULL; return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)fn, &m) ? m : NULL; }

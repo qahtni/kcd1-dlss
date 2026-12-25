@@ -64,7 +64,7 @@ static DcsState *dcs_capture(ID3D11DeviceContext *c)
 {
     DcsState *s = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *s); int i;
     if (!s) return NULL;
-    s->vt = g_dcs_vt; s->ref = 1; s->native = g_rt_native;
+    s->vt = g_dcs_vt; s->ref = 1; s->native = g_sc_on;
     for (i = 0; i < 6; i++) {
         DCS_FN(c, g_dcs_st[i].get_sh, PFN_GetSh)(c, &s->st[i].sh, NULL, NULL);
         DCS_FN(c, g_dcs_st[i].get_cb1, PFN_GetCB1)(c, 0, DCS_CB, s->st[i].cb, s->st[i].first, s->st[i].num);
@@ -112,7 +112,7 @@ static void dcs_apply(ID3D11DeviceContext *c, DcsState *s)
     if (s->nvp) ID3D11DeviceContext_RSSetViewports(c, s->nvp, s->vp);
     if (s->nsc) ID3D11DeviceContext_RSSetScissorRects(c, s->nsc, s->sc);
     if (s->pred) ID3D11DeviceContext_SetPredication(c, s->pred, s->predv);
-    g_rt_native = s->native;
+    g_sc_on = s->native;
 }
 
 static IUnknown *dcs_new_object(ID3D11DeviceContext *c)   /* the state object for "what the game has": made on the first swap */

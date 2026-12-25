@@ -97,13 +97,36 @@ static void test_motion(void)   /* VelocityDilate: hair is repaired, a still per
     T(half(t_o[(30 * W + 24) * 2]) == half(t_o[(30 * W + 2) * 2]) && half(t_o[(30 * W + 24) * 2 + 1]) == 0);   /* exactly the camera's, no rounding error */
     ID3D11DeviceContext_ClearState(C); REL(zs); REL(vs); REL(z); REL(v); REL(g_mv.rtv); g_mv.rtv_of = NULL; REL(g_dl.mv); g_prev_proj[14] = 0;
 }
+static ID3D11SamplerState *bound(int cs) { ID3D11SamplerState *s = NULL; if (cs) ID3D11DeviceContext_CSGetSamplers(C, 0, 1, &s); else ID3D11DeviceContext_PSGetSamplers(C, 0, 1, &s); if (s) ID3D11SamplerState_Release(s); return s; }
+static void test_samplers(void)   /* the mip bias: pixel stage, scene target with depth, and exchanged when the target changes */
+{
+    static BYTE r[0x10000]; BYTE *old = g_wh_base; ID3D11Texture2D *lo, *hi, *z; ID3D11RenderTargetView *vl = NULL, *vh = NULL; ID3D11DepthStencilView *dv = NULL; ID3D11SamplerState *a = NULL, *b = NULL, *t; D3D11_SAMPLER_DESC d; CtxState s;
+    g_wh_base = r; WH(A_RENDERER) = r; *(UINT *)(r + R_RENDER_W) = *(UINT *)(r + R_RENDER_H) = 32; *(UINT *)(r + R_NATIVE_W) = *(UINT *)(r + R_NATIVE_H) = 64; g_cfg.mode = 2;
+    if (!g_sc_cs_init) { InitializeCriticalSection(&g_sc_cs); g_sc_cs_init = 1; }
+    lo = mktex(32, 32, D3D11_BIND_RENDER_TARGET, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, NULL, 0); hi = mktex(64, 64, D3D11_BIND_RENDER_TARGET, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, NULL, 0); z = mktex(32, 32, D3D11_BIND_DEPTH_STENCIL, DXGI_FORMAT_D32_FLOAT, D3D11_USAGE_DEFAULT, NULL, 0);
+    ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)lo, NULL, &vl); ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)hi, NULL, &vh); ID3D11Device_CreateDepthStencilView(D, (ID3D11Resource *)z, NULL, &dv);
+    memset(&d, 0, sizeof d); d.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; d.AddressU = d.AddressV = d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; d.MaxLOD = 1000; d.MaxAnisotropy = 1; d.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    ID3D11Device_CreateSamplerState(D, &d, &a); d.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP; ID3D11Device_CreateSamplerState(D, &d, &b);
+    hook_ctx(C); g_sc_bias = -1.5f;
+    ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vl, dv); ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); ID3D11DeviceContext_CSSetSamplers(C, 0, 1, &a);
+    t = bound(0); T(t && t != a); if (t) { ID3D11SamplerState_GetDesc(t, &d); T(d.MipLODBias == -1.5f); } T(bound(1) == a);
+    ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vl, NULL); T(bound(0) == a);              /* a full-screen pass: the game does not bind the sampler again */
+    ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vl, dv); T(bound(0) == t);
+    ID3D11DeviceContext_OMSetRenderTargets(C, 0, NULL, dv); T(bound(0) == t);               /* the depth-only pass of the scene */
+    ctx_save(C, &s); ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vh, NULL); T(bound(0) == a); ctx_restore(C, &s); T(bound(0) == t && g_sc_on);
+    ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vh, NULL); T(bound(0) == a); ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &b); T(bound(0) == b);
+    ctx_save(C, &s); ctx_restore(C, &s); T(bound(0) == b && !g_sc_on);
+    ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vl, dv); T(bound(0) != b); g_sc_bias = -2; ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); t = bound(0); ID3D11SamplerState_GetDesc(t, &d); T(d.MipLODBias == -2.0f);
+    g_sc_bias = 0; ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vh, NULL); T(bound(0) == a);   /* DLSS off */
+    ID3D11DeviceContext_ClearState(C); REL(vl); REL(vh); REL(dv); REL(lo); REL(hi); REL(z); REL(a); REL(b); g_wh_base = old;
+}
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen(); test_info(); test_motion();
+    test_sharpen(); test_info(); test_motion(); test_samplers();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }
