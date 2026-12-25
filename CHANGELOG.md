@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 (2026-12-26)
+
+- Fix: changing the DLSS mode in the pause menu made the picture white until the game went on. A new render size starts with an empty exposure texture, and the game does not move its exposure while it is paused. For a few frames after a size change the plugin now lets the game take the new exposure at once, as after a camera cut.
+- The plugin is the only file that changed; settings are kept.
+
 ## 1.2.0 (2026-12-25)
 
 - New: Macs with Apple silicon through CrossOver 26. DLSS calls run on Apple's MetalFX, with D3DMetal (the installer's choice) or DXMT, without OptiScaler. `Install-Mac.sh` / `Uninstall-Mac.sh` set up the bottle and put it back. D3DMetal keeps its Direct3D objects outside Wine's memory, so the plugin gives the context its own copy of the function table; for DXMT before 0.81 it adds `SwapDeviceContextState`, which the Steam overlay calls. No frame generation there. Tested on a MacBook Air M5, macOS 27.2.1, CrossOver 26.3.0.

@@ -163,6 +163,9 @@ Tested on Windows 11 (RTX 4070), Bazzite Linux (RX 9070 XT) and a MacBook Air M5
 
 CHANGES
 @VERSION@
+- Fixed: changing the mode in the pause menu turned the picture white until the
+  game went on.
+1.2.0
 - New: Macs with Apple silicon through CrossOver 26 (Install-Mac.sh).
 - New: Sharpening row in the menu.
 - New: the first start picks the mode for your screen (Mode = Auto).
