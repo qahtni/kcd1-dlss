@@ -56,7 +56,8 @@ All take effect at once, except switching frame generation on. Leave the
 game's own resolution at your screen's; the mod does the rest. Its
 anti-aliasing row does nothing while DLSS is on.
 "Unsupported" in the first row: no upscaler works on this PC. The reason shows
-on the screen for 20 seconds and is in the log.
+on the screen for 20 seconds at every start and is in the log. Set
+Mode = Native in KCDDLSS.ini to silence it.
 
 FRAME GENERATION
 Shows extra pictures between two frames of the game. Motion looks smoother;
