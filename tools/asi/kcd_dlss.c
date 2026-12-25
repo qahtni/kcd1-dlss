@@ -123,6 +123,10 @@ static void log_end(void)
         if (h != INVALID_HANDLE_VALUE) {
             g_log_open = 1;
             SetFilePointer(h, 0, NULL, FILE_END);
+            { SYSTEMTIME t; char at[13]; GetLocalTime(&t);
+              at[0] = (char)('0' + t.wHour / 10); at[1] = (char)('0' + t.wHour % 10); at[2] = at[5] = ':'; at[3] = (char)('0' + t.wMinute / 10); at[4] = (char)('0' + t.wMinute % 10);
+              at[6] = (char)('0' + t.wSecond / 10); at[7] = (char)('0' + t.wSecond % 10); at[8] = '.'; at[9] = (char)('0' + t.wMilliseconds / 100); at[10] = (char)('0' + t.wMilliseconds / 10 % 10); at[11] = (char)('0' + t.wMilliseconds % 10); at[12] = ' ';
+              WriteFile(h, at, sizeof at, &w, NULL); }
             WriteFile(h, g_line, g_len, &w, NULL);
             CloseHandle(h);
         }
@@ -273,7 +277,7 @@ static char *ini_read(DWORD *n, DWORD *err)   /* the whole KCDDLSS.ini plus a ze
 }
 static void cfg_load(void)
 {
-    DWORD n = 0, err; char *buf = ini_read(&n, &err), *line, *end, *eq, *v, *k; int i;
+    DWORD n = 0, err; char *buf = ini_read(&n, &err), *line, *end, *eq, *v, *k; int i, n_seen = 0; const char *seen[64];
     if (!buf && err != ERROR_FILE_NOT_FOUND) LOGC(log_s("config: KCDDLSS.ini cannot be read (error "); log_u(err); log_s("): using the defaults"));
     if (!buf) { LOG(log_s("config: no KCDDLSS.ini, defaults (MipBias 1, ObjectMV 1, Probe 1, Sharpness 0)")); deck_first_run(); return; }
     for (line = buf + (n >= 3 && (BYTE)buf[0] == 0xef && (BYTE)buf[1] == 0xbb && (BYTE)buf[2] == 0xbf ? 3 : 0); *line; line = end) {
@@ -284,6 +288,9 @@ static void cfg_load(void)
         eq = k; while (*eq && *eq != '=') eq++;
         if (!*eq) continue;
         v = eq + 1; i = (int)(eq - k); while (i > 0 && (k[i - 1] == ' ' || k[i - 1] == '\t')) i--; k[i] = 0;
+        for (i = 0; i < n_seen && lstrcmpiA(seen[i], k); i++) { }   /* a key written twice: the first line counts, it is the one the menu saves into */
+        if (i < n_seen) { LOG(log_s("config: "); log_s(k); log_s(" is in KCDDLSS.ini more than once: the first line counts")); continue; }
+        if (n_seen < 64) seen[n_seen++] = k;
         if (ci_eq(k, "mipbias")) g_cfg.mipbias = (int)parse_num(v);
         else if (ci_eq(k, "objectmv")) g_cfg.objectmv = (int)parse_num(v);
         else if (ci_eq(k, "velocitydilate")) { g_vdil = (int)parse_num(v); if (g_vdil < -1) g_vdil = -1; if (g_vdil > 4) g_vdil = 4; }
@@ -557,15 +564,20 @@ static int mac_readable(const BYTE *p, SIZE_T n)   /* memory of the Mac side: Wi
     InterlockedIncrement(&g_probing); bad = IsBadReadPtr(p, n); InterlockedDecrement(&g_probing);
     return !bad;
 }
+/* VirtualQuery walks the whole memory region, 5 us and more on the game's big heaps, and about 20 checks run every frame. A page that was
+ * readable counts as readable for the next 64 frames. Entry = page number | g_rc_ep, one 64-bit write, so threads cannot mix entries. */
+static volatile LONG64 g_rc[64]; static unsigned g_rc_ep;   /* g_rc_ep: hook_beginframe; 0 = no frame yet, nothing is remembered */
 static int readable(const BYTE *p, SIZE_T n)
 {
-    MEMORY_BASIC_INFORMATION mbi; const BYTE *end = p + n;
+    MEMORY_BASIC_INFORMATION mbi; const BYTE *end = p + n; ULONG_PTR page = (ULONG_PTR)p >> 12; LONG64 key = 0;
+    if (g_rc_ep && n && ((ULONG_PTR)end - 1) >> 12 == page) { key = (LONG64)(page << 20 | (g_rc_ep & 0xfffff)); if (g_rc[page & 63] == key) return 1; }
     while (p < end) {
         if (!VirtualQuery(p, &mbi, sizeof mbi)) return g_mac && mac_readable(p, (SIZE_T)(end - p));
         if (g_mac && mbi.State != MEM_COMMIT) return mac_readable(p, (SIZE_T)(end - p));
         if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
         p = (const BYTE *)mbi.BaseAddress + mbi.RegionSize;
     }
+    if (key) g_rc[page & 63] = key;
     return 1;
 }
 static BYTE *alloc_near(const BYTE *target)
@@ -683,7 +695,7 @@ static UINT device_vendor(ID3D11Device *dev, WCHAR *desc, UINT desc_cap)
     return vendor;
 }
 
-static void hook_ctx(ID3D11DeviceContext *ctx); static void dcs_install(ID3D11DeviceContext *c); static void aa_pin_install(const char *src);
+static void hook_ctx(ID3D11DeviceContext *ctx); static void dcs_install(ID3D11DeviceContext *c); static void aa_pin_install(const char *src); static void dlssmode_register(void);
 /* ---- 0.8.1: environment block in the log, written once at the first device (support: which game build, which loader and
  * proxy dlls, which files next to the game, which GPUs, which mods). Read-only; nothing here changes the game. ---- */
 static BYTE *g_wh_base;
@@ -821,6 +833,7 @@ static HRESULT WINAPI my_D3D11CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE dt, 
             LOG(log_s("dlss: "); log_s(!g_ngx.core ? "no NGX core found" : "this adapter is not NVIDIA and there is no OptiScaler / drop-in core");
                 log_s(": no upscaling on it (decided for good once the renderer draws)"));
         }
+        dlssmode_register();   /* here, not at a frame: the main thread reads the console's list while the render thread draws */
         /* NGX is initialised lazily on the device the renderer really uses (first upscaled frame, see dlss_frame) */
         if (vendor != 0x1414) {
             ID3D11DeviceContext *ic = NULL;   /* 0.6.5: hook the immediate context now, not at the first stretch: the frame tick in
@@ -1903,9 +1916,9 @@ static int get_view_proj(BYTE *self, float *viewProjCur, float *viewProjPrev)
         dx = cur[0] - g_prev_cam[0]; dy = cur[1] - g_prev_cam[1]; dz = cur[2] - g_prev_cam[2]; jump = dx * dx + dy * dy + dz * dz;
         if (jump < 25.0f * 25.0f) {                       /* a jump of 25 m or more in one frame = camera cut */
             m4_mul(viewProjCur, V, P); m4_mul(viewProjPrev, g_prev_view, g_prev_proj); ok = 1;
-        } else { g_dl.reset = 1; g_dl.hold = 30; if (++cuts <= 6) LOG(log_s("mv: camera cut ("); log_i((int)cur[0]); log_s(" "); log_i((int)cur[1]); log_s(" "); log_i((int)cur[2]); log_s(" from ");
+        } else { g_dl.reset = 1; if (++cuts <= 6) LOG(log_s("mv: camera cut ("); log_i((int)cur[0]); log_s(" "); log_i((int)cur[1]); log_s(" "); log_i((int)cur[2]); log_s(" from ");
                                                        log_i((int)g_prev_cam[0]); log_s(" "); log_i((int)g_prev_cam[1]); log_s(" "); log_i((int)g_prev_cam[2]); log_s("): DLSS reset")); }
-    } else { g_dl.reset = 1; g_dl.hold = 30; }
+    } else { g_dl.reset = 1; }
     memcpy(g_prev_cam, cur, sizeof cur);
     memcpy(g_prev_view, V, 64); memcpy(g_prev_proj, P, 64); g_have_prev = 1;
     return ok;
@@ -2378,7 +2391,7 @@ static void dlss_frame(BYTE *self)
             if (r == NGX_OK) {
                 ID3D11DeviceContext_CopyResource(ctx, out_res, shown);
                 g_dl.efail = 0;
-                if (g_dl.hold > 0) g_dl.hold--; else g_dl.reset = 0;   /* keep resetting ~0.5 s after a cut/load (stale history trace) */
+                if (g_dl.hold > 0) g_dl.hold--; else g_dl.reset = 0;   /* one frame is enough after a cut; hold: a few more after a debug switch */
                 if (g_dl.frames == 1000 || g_dl.frames == 20000) LOG(log_s("dlss: "); log_u(g_dl.frames); log_s(" frames upscaled so far, "); log_u((DWORD)g_dl.errs); log_s(" errors"));
                 if (g_dl.frames < 2) LOG(log_s("dlss: frame "); log_u(g_dl.frames); log_s(" evaluated and copied to the target; samplers with mip bias "); log_i(g_sc_n); log_s(", jitter "); log_i((int)(g_dl.jx * 1000)); log_s("/"); log_i((int)(g_dl.jy * 1000)); log_s(" mpx"));
             } else {
@@ -2486,6 +2499,7 @@ static int cvar_force_write(void *cv, const char *val, int *before, int *after)
     }
     return 0;
 }
+static int g_exec_quiet;   /* the watchdog repeats itself: no line per command */
 static void exec_commands(char *p, const char *src)
 {
     void *console = console_ptr(); char name[64], val[128]; int i;
@@ -2552,7 +2566,7 @@ static void exec_commands(char *p, const char *src)
                 ((PFN_ExecStr)VT(console, 35))(console, cmd, 1, 0);
                 after = cvar_int(cv);
             }
-            LOG(log_s("exec("); log_s(src); log_s("): "); log_s(name); log_s(" "); log_s(val); log_s(": was "); log_i(before); log_s(", now "); log_i(after); log_s(after == before ? " (unchanged)" : ""));
+            if (!g_exec_quiet) LOG(log_s("exec("); log_s(src); log_s("): "); log_s(name); log_s(" "); log_s(val); log_s(": was "); log_i(before); log_s(", now "); log_i(after); log_s(after == before ? " (unchanged)" : ""));
         } else {
             i = 0; while (name[i] && i < 63) { cmd[i] = name[i]; i++; } if (val[0]) { cmd[i++] = ' '; { int j = 0; while (val[j] && j < 127) cmd[i++] = val[j++]; } } cmd[i] = 0;
             ((PFN_ExecStr)VT(console, 35))(console, cmd, 0, 1);
@@ -2580,8 +2594,25 @@ static void upscaler_probe(void)
 }
 static UINT mfx_size(UINT r, UINT n) { return r * 3 < n ? (n + 2) / 3 : r; }   /* Mac: MetalFX scales by 3.0 at most, 2560 / 853 is over it */
 static void aa_follow(int off);
+static BOOL CALLBACK own_wnd_cb(HWND h, LPARAM lp) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); if (pid == GetCurrentProcessId() && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) { *(HWND *)lp = h; return FALSE; } return TRUE; }
+/* the desktop size of the monitor the game's window is on. 0: not known, or (sure = 1) several monitors and no window yet */
+static int desk_size(int *w, int *h, int sure)
+{
+    HWND wnd = NULL; MONITORINFOEXW mi; DEVMODEW dm; const WCHAR *dev = NULL;
+    memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+    if (GetSystemMetrics(SM_CMONITORS) > 1) {
+        EnumWindows(own_wnd_cb, (LPARAM)&wnd);
+        if (wnd && GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)(void *)&mi)) dev = mi.szDevice;
+        else if (sure) return 0;
+    }
+    if (!EnumDisplaySettingsW(dev, ENUM_REGISTRY_SETTINGS, &dm) || dm.dmPelsWidth < 640 || dm.dmPelsHeight < 480) return 0;
+    *w = (int)dm.dmPelsWidth; *h = (int)dm.dmPelsHeight; return 1;
+}
+static int g_mode_ups;           /* the plugin set the render size for DLSS or DLAA (1), or the size is the player's own (0) */
+static int g_own_w, g_own_h;     /* the saved resolution my_SetLoad replaced with the desktop size */
 static void mode_apply(int mode, const char *src)
 {
+    int ups, keep = 0, dw = 0, dh = 0;
     UINT nw = 0, nh = 0, rw = 0, rh = 0; char cmd[96], num[12]; const char *how = "factor table"; int i = 0, j;
     static const float factor[MODE_LAST + 1] = { 2.0f, 1.72f, 1.5f, 3.0f, 1.0f / 0.83f, 1.0f, 1.0f };   /* UltraQuality (0.7.4, user): 83 % render scale, DLSS AA with the least upscaling */
     if (mode < -1 || mode > MODE_LAST) { LOG(log_s("exec("); log_s(src); log_s("): mode: use Native, DLAA, UltraQuality, Quality, Balanced, Performance, UltraPerformance or Auto")); return; }
@@ -2593,29 +2624,34 @@ static void mode_apply(int mode, const char *src)
               * which the game saves as OUR render size at exit (run073: 3840x2160 -> 1920x1080): a player whose stretch never worked would get a
               * smaller "native" every session. In fullscreen with r_FullscreenNativeRes the output is the desktop mode: read it from the
               * registry (ENUM_REGISTRY_SETTINGS = the desktop, not a temporary exclusive mode). */
-        void *cvf = cvar_find("r_Fullscreen"), *cvn = cvar_find("r_FullscreenNativeRes"); DEVMODEW dm;
-        memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
-        if (cvf && cvar_int(cvf) && cvn && cvar_int(cvn) && EnumDisplaySettingsW(NULL, ENUM_REGISTRY_SETTINGS, &dm) && dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480) { nw = dm.dmPelsWidth; nh = dm.dmPelsHeight; how = "factor table, desktop size"; }
+        void *cvf = cvar_find("r_Fullscreen"), *cvn = cvar_find("r_FullscreenNativeRes");
+        if (cvf && cvar_int(cvf) && cvn && cvar_int(cvn) && desk_size(&dw, &dh, 0)) { nw = (UINT)dw; nh = (UINT)dh; how = "factor table, desktop size"; }
         else if (g_wh_base && WH(A_RENDERER)) { BYTE *r = WH(A_RENDERER); nw = *(UINT *)(r + R_NATIVE_W); nh = *(UINT *)(r + R_NATIVE_H); }
     }
     if (nw < 640 || nh < 480 || nw > 16384 || nh > 16384) { nw = (UINT)GetSystemMetrics(SM_CXSCREEN); nh = (UINT)GetSystemMetrics(SM_CYSCREEN); }
-    if (mode == MODE_NATIVE || mode == MODE_DLAA) { rw = nw; rh = nh; how = mode == MODE_DLAA ? "DLSS at the output size" : "native"; }
+    ups = mode != MODE_NATIVE && !g_dl.disabled && !g_no_upscaler;
+    if (!ups && g_no_upscaler && g_own_w) { rw = (UINT)g_own_w; rh = (UINT)g_own_h; g_own_w = g_own_h = 0; how = "no upscaler running: the player's resolution"; }
+    else if (!ups && !g_mode_ups) {   /* up to 1.1.1 this wrote the desktop size at every start: a player without DLSS who had picked a lower resolution lost it */
+        void *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height");
+        rw = cw ? (UINT)cvar_int(cw) : 0; rh = ch ? (UINT)cvar_int(ch) : 0; keep = 1; how = "nothing to upscale: the player's resolution stays";
+    }
+    else if (mode == MODE_NATIVE || mode == MODE_DLAA) { rw = nw; rh = nh; how = mode == MODE_DLAA ? "DLSS at the output size" : "native"; }
     else if (g_dl.disabled || g_no_upscaler) { rw = nw; rh = nh; how = "no upscaler running: native"; }
     else {
         if (mode != 4 && g_ngx.inited && g_ngx.available) { ngx_log_optimal(nw, nh, mode, MODE_NAMES[mode], &rw, &rh); if (rw && rh) how = "NGX optimal settings"; }   /* UltraQuality: NGX has no size for it, the table's 0.83 is the point */
         if (!rw || !rh) { rw = (UINT)((float)nw / factor[mode] + 0.5f); rh = (UINT)((float)nh / factor[mode] + 0.5f); }
         if (g_mac) { rw = mfx_size(rw, nw); rh = mfx_size(rh, nh); }
     }
-    if (g_dl.feature && g_dl.quality != mode_quality(mode)) dl_drop_feature();   /* same render size, other quality value: re-create */
+    if (g_dl.feature && (mode == MODE_NATIVE || g_dl.quality != mode_quality(mode))) dl_drop_feature();   /* same render size, other quality value: re-create */
     for (j = 0; "r_Width "[j]; j++) cmd[i++] = "r_Width "[j];
     utoa_w(num, rw); for (j = 0; num[j]; j++) cmd[i++] = num[j];
     for (j = 0; "; r_Height "[j]; j++) cmd[i++] = "; r_Height "[j];
     utoa_w(num, rh); for (j = 0; num[j]; j++) cmd[i++] = num[j];
     cmd[i] = 0;
-    g_mode_rw = rw; g_mode_rh = rh; g_mode_nw = nw; g_mode_nh = nh;
+    g_mode_rw = rw; g_mode_rh = rh; g_mode_nw = nw; g_mode_nh = nh; g_mode_ups = ups;
     aa_follow(mode == MODE_NATIVE || g_no_upscaler || g_dl.disabled || !g_cfg.dlss);
     LOGC(log_s("exec("); log_s(src); log_s("): mode "); log_s(MODE_NAMES[mode]); log_s(": native "); log_u(nw); log_s("x"); log_u(nh); log_s(" -> render "); log_u(rw); log_s("x"); log_u(rh); log_s(" ("); log_s(how); log_s(")"));
-    exec_commands(cmd, src);
+    if (!keep) exec_commands(cmd, src);
     if (!streq(src, "menu") || g_no_upscaler || g_dl.disabled) dlssmode_sync(mode);
 }
 /* 0.7.0: options-menu cvar. The menu mod (tools/menu-mod, Mods/KCDDLSS) binds an "DLSS / Upscaling" row in Advanced Graphics to the
@@ -2648,7 +2684,7 @@ static int menu_mode(int mode)      /* what the row shows: the truth, not the wi
     if (!g_no_upscaler && !g_dl.disabled) return mode2menu(mode);
     return g_no_upscaler && g_row_unsupp ? MENU_MODE_UNSUPPORTED : 0;
 }
-static int menu_preset(void) { return g_no_upscaler && g_row_unsupp ? MENU_PRESET_UNSUPPORTED : g_cfg.preset == 1 ? 1 : 0; }
+static int menu_preset(void) { return g_no_upscaler && g_row_unsupp ? MENU_PRESET_UNSUPPORTED : g_cfg.preset == 1 || (g_cfg.preset == 3 && g_cfg.preset_val >= 1 && g_cfg.preset_val <= 6) ? 1 : 0; }   /* the letters A to F are CNN models */
 /* rewrite the "Mode = ..." line of KCDDLSS.ini (first line whose key is Mode; appended if missing); keeps the rest byte for byte */
 static int key_at(const char *buf, int k, const char *key)   /* "Key" at buf[k], case-insensitive, followed by space, tab or '=' */
 {
@@ -2690,6 +2726,7 @@ static void ini_save_mode(int mode)
     const char *name = (mode >= 0 && mode <= MODE_LAST) ? MODE_NAMES[mode] : "Auto";
     ini_save_key("Mode", "mode", name);
 }
+static int fg_menu(void) { return g_cfg.fg <= 2 ? g_cfg.fg : !fg_multi() ? 2 : g_cfg.fg > 4 ? 4 : g_cfg.fg; }   /* only what the menu row can show */
 static void dlssmode_register(void)
 {
     void *console; static int tried;
@@ -2717,9 +2754,15 @@ static void dlssmode_register(void)
             "KCD DLSS plugin: sharpening of the 3D picture after the upscaling. 0 off, 1 low, 2 medium, 3 high", NULL);
     if (g_cv_sharp) g_sharp_last = cvar_int(g_cv_sharp);
     g_cv_fg = cvar_find(CVAR_DLSSFG);
-    if (!g_cv_fg) g_cv_fg = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSFG, g_cfg.fg <= 2 ? g_cfg.fg : !fg_multi() ? 2 : g_cfg.fg > 4 ? 4 : g_cfg.fg, 0,   /* only what the menu row can show */
+    if (!g_cv_fg) g_cv_fg = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSFG, fg_menu(), 0,
             "KCD DLSS plugin: frame generation (needs DLSS / DLAA on). 0 off, 2 = 2x, 3 = 3x, 4 = 4x (3x and 4x: GeForce RTX 50 only). Turning it on needs a restart of the game when it was off at the start", NULL);
     if (g_cv_fg) { g_fg_last = cvar_int(g_cv_fg); LOG(log_s("menu: cvar " CVAR_DLSSFG " registered, value "); log_i(g_fg_last)); }
+}
+static void cvar_put(void *cv, int *last, int v) { char num[12]; if (!cv || cvar_int(cv) == v) return; utoa_w(num, (unsigned)v); ((PFN_ForceSet)VT(cv, 10))(cv, num); *last = cvar_int(cv); }
+static void cvars_resync(void)   /* the variables were registered at the first device; the adapter that draws is known only now */
+{
+    cvar_put(g_cv_dlsspreset, &g_dlsspreset_last, menu_preset());
+    cvar_put(g_cv_fg, &g_fg_last, fg_menu());
 }
 static void sharp_poll(void)   /* r_DLSSSharpness from the menu or the console */
 {
@@ -2781,7 +2824,7 @@ static void dlsspreset_poll(void)
     if (v < 0 || v > 1) { LOG(log_s("menu: " CVAR_DLSSPRESET " "); log_i(v); log_s(" out of range (0..1), ignored")); return; }
     name = v ? "CNN" : "Transformer";
     LOGC(log_s("menu: " CVAR_DLSSPRESET " -> "); log_i(v); log_s(" ("); log_s(name); log_s(")"));
-    if ((g_cfg.preset == 1) == (v == 1)) return;
+    if (menu_preset() == v) return;
     { const char *t = "preset "; j = 0; while (*t) cmd[j++] = *t++; t = name; while (*t) cmd[j++] = *t++; cmd[j] = 0; }
     exec_commands(cmd, "menu");
     ini_save_key("Preset", "preset", name);
@@ -2811,7 +2854,7 @@ static int g_aa_want = -1, g_aa_free, g_aa_self;   /* g_aa_self: the set comes f
 static int aa_pinned(void *cv, int v, const char *how)
 {
     if (cv != g_cv_aa || !g_cfg.prereq) return 0;
-    if (!g_aa_self) g_aa_want = v;
+    if (!g_aa_self && (v != 0 || g_aa_free)) g_aa_want = v;   /* while pinned, a 0 is only our own value coming back (settings page, a profile saved by 1.1.1 or older) */
     if (v == 0 || g_aa_free) return 0;
     if (g_aa_pin_logs++ < 5) LOG(log_s("pin: r_AntialiasingMode "); log_i(v); log_s(" requested via "); log_s(how); log_s(" (profile load / settings menu): kept at 0, DLSS replaces the AA"));
     return 1;
@@ -2988,7 +3031,7 @@ static void cvars_exec_once(void)
 {
     if (g_startup_done) return;
     if (!console_ptr()) return;   /* retry next frame */
-    upscaler_decide();
+    upscaler_decide(); dlssmode_register(); cvars_resync();
     prereq_apply("init");
     LOG(log_s("exec(init): renderer AA mode copy "); log_i(WH(A_AA_MODE) ? *(int *)WH(A_AA_MODE) : -1); log_s(" (0 = the game's SMAA/TAA is off, DLSS does the AA)"));
     g_startup_done = 1;
@@ -3003,17 +3046,18 @@ static void cvars_exec_once(void)
 }
 static void watchdog(void)
 {
-    static DWORD last_fix; static int fixes; DWORD now = GetTickCount(); void *cv; int bad = 0;
-    if (!g_startup_done || (int)(now - last_fix) < 3000) return;   /* 0.7.1: no fix limit (every menu Apply puts the values back), logs thinned */
+    static DWORD last_fix; static int fixes, streak; DWORD now = GetTickCount(); void *cv; int bad = 0;
+    if (!g_startup_done || (int)(now - last_fix) < (streak >= 5 ? 60000 : 3000)) return;   /* 0.7.1: no fix limit (every menu Apply puts the values back), logs thinned */
     if (g_cfg.prereq) {
         cv = cvar_find("r_AntialiasingMode"); if (cv && cvar_int(cv) != 0 && !g_aa_free) bad = 1;
         cv = cvar_find("r_FullscreenNativeRes"); if (cv && cvar_int(cv) != 1) bad = 1;
     }
     if (g_cfg.gifull && (!gi_check() || !gi_cone_ok())) bad = 1;
-    if (!bad) return;
+    if (!bad) { streak = 0; return; }
+    if ((int)(now - last_fix) < 5000 || streak >= 5) { if (++streak == 5) LOG(log_s("watchdog: five times in a row and the values do not stay: trying once a minute from now on")); } else streak = 0;
     last_fix = now; fixes++;
     if (fixes <= 8 || (fixes % 20) == 0) LOG(log_s("watchdog: the game changed a prerequisite cvar (settings menu / profile re-applied): re-forcing (fix "); log_i(fixes); log_s(")"));
-    prereq_apply("watchdog");
+    g_exec_quiet = fixes > 8; prereq_apply("watchdog"); g_exec_quiet = 0;
 }
 /* 0.7.1 fast watchdog: every 64th render-target bind, no delay. The settings menu's Apply puts the profile's values back
  * (r_FullscreenNativeRes 0) and takes r_Width/r_Height, which hold OUR render size, as the resolution, so the renderer would switch
@@ -3024,7 +3068,7 @@ static void watchdog_fast(void)
 {
     static void *cv_fs, *cv_w, *cv_h, *cv_nw, *cv_nh; static int looked, win_n, logged; static DWORD win_t0, hold_until;
     DWORD now = GetTickCount(); UINT w, h, ow, oh; int fs, kind; char cmd[80], num[12]; int i = 0, j;
-    if (!g_startup_done || g_cfg.mode < 0 || g_cfg.mode == 5 || !g_mode_rw) return;
+    if (!g_startup_done || g_cfg.mode < 0 || !g_mode_ups || !g_mode_rw) return;
     if (!looked) { looked = 1; cv_fs = cvar_find("r_FullscreenNativeRes"); cv_w = cvar_find("r_Width"); cv_h = cvar_find("r_Height"); cv_nw = cvar_find("r_NativeWidth"); cv_nh = cvar_find("r_NativeHeight"); }
     if (!cv_w || !cv_h) return;
     if (hold_until && (int)(hold_until - now) > 0) return;
@@ -3062,7 +3106,6 @@ static void watchdog_fast(void)
  * tick, and forced around the profile Load/Save hooks): r_Width x r_Height, r_NativeWidth x r_NativeHeight, r_Fullscreen,
  * r_FullscreenNativeRes, the renderer's native-size fields, the game window's client size and the display mode. t = ms since the first call. */
 #ifdef KCDDLSS_DEBUG
-static BOOL CALLBACK res_wnd_cb(HWND h, LPARAM lp) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); if (pid == GetCurrentProcessId() && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) { *(HWND *)lp = h; return FALSE; } return TRUE; }
 static void res_probe(const char *tag, int force)
 {
     static int last[12], have; static DWORD t0, tl; int v[12], i, ch = 0; DWORD now = GetTickCount(); void *c; HWND w = NULL; RECT rc; DEVMODEW dm;
@@ -3079,7 +3122,7 @@ static void res_probe(const char *tag, int force)
         if ((c = cvar_find("r_FullscreenNativeRes"))) v[5] = cvar_int(c);
     }
     if (g_wh_base && WH(A_RENDERER)) { BYTE *r = WH(A_RENDERER); v[6] = (int)*(UINT *)(r + R_NATIVE_W); v[7] = (int)*(UINT *)(r + R_NATIVE_H); }
-    EnumWindows(res_wnd_cb, (LPARAM)&w);
+    EnumWindows(own_wnd_cb, (LPARAM)&w);
     if (w && GetClientRect(w, &rc)) { v[8] = (int)(rc.right - rc.left); v[9] = (int)(rc.bottom - rc.top); }
     memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
     if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm)) { v[10] = (int)dm.dmPelsWidth; v[11] = (int)dm.dmPelsHeight; }
@@ -3401,6 +3444,7 @@ static void hook_beginframe(BYTE *self)
     static ID3D11DeviceContext *ctx_keep; ID3D11ShaderResourceView *dsrv;
     if (self == WH(A_RENDERER)) {
         g_bf_in = 1; g_post_up = 0; g_renderer = self;
+        { static unsigned n; if (!(n++ & 63) && !(++g_rc_ep & 0xfffff)) g_rc_ep++; }
         dsrv = depth_view();
         if (dsrv) {
             ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL;
@@ -3598,7 +3642,7 @@ static void *menu_xml_load(void *sys, void **sret, const char *file, BYTE reuse)
     e_end += 2; if (e_end[0] == '\r') e_end++; if (e_end[0] == '\n') e_end++;
     while (nodes_end > src && (nodes_end[-1] == ' ' || nodes_end[-1] == '\t')) nodes_end--;   /* keep the closing tag's indentation after our nodes */
     while (edges_end > src && (edges_end[-1] == ' ' || edges_end[-1] == '\t')) edges_end--;
-    out.cap = size + 16384; out.p = VirtualAlloc(NULL, out.cap + 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    out.cap = size + 32768;   /* our rows are about 15 KB */ out.p = VirtualAlloc(NULL, out.cap + 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!out.p) { VirtualFree(src, 0, MEM_RELEASE); menu_fail("out of memory"); return NULL; }
     sb_mem(&out, src, (SIZE_T)(nodes_end - src));
     g_row_unsupp = unsupp;
@@ -3647,7 +3691,7 @@ static void *my_LoadXmlFile(void *sys, void **sret, const char *file, BYTE reuse
 }
 static void menu_xml_install(BYTE *base)
 {
-    static const unsigned char need[] = { A_CSYS_VT, A_FN_LOADXML_FILE, A_FN_LOADXML_BUF, A_PCRYPAK };
+    static const unsigned char need[] = { A_CSYS_VT, A_FN_LOADXML_FILE, A_FN_LOADXML_BUF, A_PCRYPAK, A_CONSOLE };   /* without the console the rows would be empty */
     BYTE **slot, **slot_buf; DWORD old, tmp;
     if (!g_cfg.menurows) { LOG(log_s("menu: rows disabled by KCDDLSS.ini (MenuRows 0): the page is the game's own")); return; }
     if (!addr_all(need, sizeof need)) { LOGC(log_s("menu: unsupported game version, no DLSS rows in the options menu (unresolved: "); log_missing(need, sizeof need); log_s(")")); return; }
@@ -3681,7 +3725,7 @@ static void *my_SetSave(void *self, void *profile, void *r8, void *r9)
 {
     void *ret = g_orig_setsave(self, profile, r8, r9); static int logged;
     res_probe("profile save", 1);
-    if (profile && g_wh_base && g_startup_done && g_cfg.mode >= 0 && g_cfg.mode <= 4 && g_mode_rw && g_mode_rh) {
+    if (profile && g_wh_base && g_startup_done && g_mode_ups && g_mode_rw && g_mode_rh) {
         void *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height"); int ow, oh, zero = 0;
         if (g_true_nw >= 640 && g_true_nh >= 480) { ow = (int)g_true_nw; oh = (int)g_true_nh; } else { ow = (int)g_mode_nw; oh = (int)g_mode_nh; }
         if (cw && ch && (UINT)cvar_int(cw) == g_mode_rw && (UINT)cvar_int(ch) == g_mode_rh && ow >= 640 && oh >= 480 && ((UINT)ow != g_mode_rw || (UINT)oh != g_mode_rh)) {
@@ -3690,21 +3734,21 @@ static void *my_SetSave(void *self, void *profile, void *r8, void *r9)
             if (logged < 4) { logged++; LOG(log_s("profile: the game saved our render size "); log_u(g_mode_rw); log_s("x"); log_u(g_mode_rh); log_s(" as its resolution: replaced with the output size "); log_i(ow); log_s("x"); log_i(oh)); }
         }
     }
+    /* the pinned 0 must not end up in the profile: without the mod the game would have no anti-aliasing at all */
+    if (profile && g_wh_base && g_cfg.prereq && g_aa_vt && g_aa_vt != (void **)1 && !g_aa_free && g_aa_want > 0) ((PFN_AttrI)(void *)WH(A_FN_ATTR_SETI))(profile, "r_AntialiasingMode", &g_aa_want);
     return ret;
 }
 static void *my_SetLoad(void *self, void *profile, void *r8, void *r9)
 {
     static int logged;
-    if (profile && g_wh_base && g_cfg.prereq && ((g_cfg.mode >= -1 && g_cfg.mode <= 4) || g_cfg.mode == MODE_DLAA)) {
+    if (profile && g_wh_base && g_cfg.prereq && !g_no_upscaler && ((g_cfg.mode >= -1 && g_cfg.mode <= 4) || g_cfg.mode == MODE_DLAA)) {
         PFN_AttrI geti = (PFN_AttrI)(void *)WH(A_FN_ATTR_GETI), seti = (PFN_AttrI)(void *)WH(A_FN_ATTR_SETI);
-        int w = 0, h = 0, fs = -1, zero = 0; DEVMODEW dm;
+        int w = 0, h = 0, fs = -1, zero = 0, dw = 0, dh = 0;
         geti(profile, "res_x", &w); geti(profile, "res_y", &h); geti(profile, "res_fs", &fs);
-        memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
         if (logged < 4) { LOG(log_s("profile: load: saved resolution "); log_i(w); log_s("x"); log_i(h); log_s(", fullscreen "); log_i(fs)); }
         /* fullscreen (res_fs 1) with r_FullscreenNativeRes (our prerequisite) and borderless (res_fs 2): the output is always the desktop mode, so a smaller saved size is an old render size */
-        if ((fs == 1 || fs == 2) && w > 0 && h > 0 && EnumDisplaySettingsW(NULL, ENUM_REGISTRY_SETTINGS, &dm) && dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480
-            && ((UINT)w < dm.dmPelsWidth || (UINT)h < dm.dmPelsHeight)) {
-            int dw = (int)dm.dmPelsWidth, dh = (int)dm.dmPelsHeight;
+        if ((fs == 1 || fs == 2) && w > 0 && h > 0 && desk_size(&dw, &dh, 1) && (w < dw || h < dh)) {
+            g_own_w = w; g_own_h = h;   /* in case DLSS turns out not to run */
             seti(profile, "res_x", &dw); seti(profile, "res_y", &dh); seti(profile, "nat_res_x", &zero); seti(profile, "nat_res_y", &zero);
             if (logged < 4) LOG(log_s("profile: load: that is a render size an older version left: using the desktop size "); log_i(dw); log_s("x"); log_i(dh));
         }
@@ -3812,14 +3856,18 @@ static const WCHAR *mod_name(ULONG_PTR addr, ULONG_PTR *base, WCHAR *buf, int n)
 }
 static LONG CALLBACK crash_handler(EXCEPTION_POINTERS *ep)
 {
-    static LONG once; DWORD code; ULONG_PTR pc, base, *sp, v; WCHAR nm[MAX_PATH]; const WCHAR *bn; int i, shown = 0;
+    static volatile LONG g_crash_n; static ULONG_PTR g_crash_pc[4]; DWORD code; ULONG_PTR pc, base, *sp, v; WCHAR nm[MAX_PATH]; const WCHAR *bn; int i, shown = 0;
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord || g_probing) return EXCEPTION_CONTINUE_SEARCH;
     code = ep->ExceptionRecord->ExceptionCode;
-    if (code != 0xC0000005 && code != 0xC000001D && code != 0xC0000094 && code != 0xC00000FD && code != 0xC0000409 && code != 0xC0000096) return EXCEPTION_CONTINUE_SEARCH;
-    if (InterlockedCompareExchange(&once, 1, 0) != 0) return EXCEPTION_CONTINUE_SEARCH;
+    if (code != 0xC0000005 && code != 0xC000001D && code != 0xC0000094 && code != 0xC0000409 && code != 0xC0000096) return EXCEPTION_CONTINUE_SEARCH;
+    /* not a stack overflow: the lines below need more stack than is left then, and the game's own crash report would be lost */
     pc = (ULONG_PTR)ep->ExceptionRecord->ExceptionAddress;
+    if (g_crash_n >= 4) return EXCEPTION_CONTINUE_SEARCH;   /* four different places: an early exception that the game catches must not hide the real crash */
+    for (i = 0; i < (int)g_crash_n && i < 4; i++) if (g_crash_pc[i] == pc) return EXCEPTION_CONTINUE_SEARCH;
+    i = (int)InterlockedIncrement(&g_crash_n) - 1; if (i >= 4) return EXCEPTION_CONTINUE_SEARCH;
+    g_crash_pc[i] = pc;
     if (TryEnterCriticalSection(&g_log_cs)) {
-        log_s("CRASH: exception "); log_x(code); log_s(" at "); log_x(pc);
+        log_s("CRASH (only if the log ends here; the game catches some of these): exception "); log_x(code); log_s(" at "); log_x(pc);
         bn = mod_name(pc, &base, nm, MAX_PATH); if (bn) { log_s(" = "); log_w(bn); log_s("+"); log_x(pc - base); }
         if (code == 0xC0000005 && ep->ExceptionRecord->NumberParameters >= 2) { log_s(ep->ExceptionRecord->ExceptionInformation[0] ? " writing " : " reading "); log_x(ep->ExceptionRecord->ExceptionInformation[1]); }
         log_s("; stack:");

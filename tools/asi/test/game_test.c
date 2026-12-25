@@ -1,0 +1,139 @@
+/* game_test.c: the parts that talk to the game, against a small imitation of it: console variables, the player profile, the page file.
+ *   the player's own resolution survives without an upscaler and with DLSS off (M1); mode changes write the right sizes;
+ *   the profile gets the output size and the player's anti-aliasing, not ours (M2); an old render size in it is repaired;
+ *   the options page has a complete chain of rows in every combination; the menu's values reach the settings and the ini.
+ * Cannot test: the real game, DLSS. Run: see ../test.sh. Exit code = failed checks. */
+#include "../kcd_dlss.c"
+static int t_fail, t_n;
+static void t_out(const char *s) { DWORD n = 0, w; while (s[n]) n++; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s, n, &w, NULL); }
+static void t_num(int x) { char b[12]; int k = 11, m = x < 0; if (m) x = -x; b[k] = 0; do { b[--k] = (char)('0' + x % 10); x /= 10; } while (x); if (m) b[--k] = '-'; t_out(b + k); }
+static void t_check(int ok, const char *what, int line) { t_n++; if (!ok) { t_fail++; t_out("FAIL  game line "); t_num(line); t_out(": "); t_out(what); t_out("\n"); } }
+#define T(x) t_check((x) ? 1 : 0, #x, __LINE__)
+#define EQ(a, b) do { int a_ = (int)(a), b_ = (int)(b); t_check(a_ == b_, #a " == " #b, __LINE__); if (a_ != b_) { t_out("      it is "); t_num(a_); t_out("\n"); } } while (0)
+
+/* ---- console */
+typedef struct { void **vt; char name[40]; int v, writes; } Cv;
+static void *cv_vt[40], *con_vt[64]; static Cv cv[64]; static int n_cv; static void **con_obj = con_vt, *con_ptr = &con_obj;
+static int cv_get(Cv *c) { return c->v; }
+static void cv_seti(Cv *c, int v) { c->v = v; c->writes++; }
+static void cv_setf(Cv *c, float v) { cv_seti(c, (int)v); }
+static void cv_sets(Cv *c, const char *v) { cv_seti(c, str_to_int(v)); }
+static int cv_type(Cv *c) { (void)c; return 1; }
+static Cv *cv_new(const char *n, int v) { Cv *c = &cv[n_cv++]; int i; for (i = 0; n[i] && i < 39; i++) c->name[i] = n[i]; c->name[i] = 0; c->vt = cv_vt; c->v = v; c->writes = 0; return c; }
+static Cv *cv_at(const char *n) { int i; for (i = 0; i < n_cv; i++) if (streq(cv[i].name, n)) return &cv[i]; return NULL; }
+static void *con_get(void *c, const char *n) { (void)c; return cv_at(n); }
+static void *con_reg(void *c, const char *n, int v, int fl, const char *h, void *cb) { (void)c; (void)fl; (void)h; (void)cb; return cv_new(n, v); }
+static void con_exec(void *c, const char *s, BYTE a, BYTE b) { (void)c; (void)s; (void)a; (void)b; }
+static int val(const char *n) { Cv *c = cv_at(n); return c ? c->v : -999; }
+/* ---- profile */
+static struct { const char *n; int v; } pr[8]; static int n_pr;
+static char pr_set(void *p, const char *n, const int *v) { int i; (void)p; for (i = 0; i < n_pr; i++) if (streq(pr[i].n, n)) { pr[i].v = *v; return 1; } pr[n_pr].n = n; pr[n_pr++].v = *v; return 1; }
+static char pr_get(void *p, const char *n, int *v) { int i; (void)p; for (i = 0; i < n_pr; i++) if (streq(pr[i].n, n)) { *v = pr[i].v; return 1; } return 0; }
+static int pv(const char *n) { int v = -1; pr_get(NULL, n, &v); return v; }
+static void pput(const char *n, int v) { pr_set(NULL, n, &v); }
+static void *game_save(void *s, void *p, void *a, void *b) { int w = val("r_Width"), h = val("r_Height"), aa = val("r_AntialiasingMode"); (void)s; (void)a; (void)b; pr_set(p, "res_x", &w); pr_set(p, "res_y", &h); pr_set(p, "r_AntialiasingMode", &aa); return NULL; }
+static void *game_load(void *s, void *p, void *a, void *b) { (void)s; (void)a; (void)b; (void)p; cv_at("r_Width")->v = pv("res_x"); cv_at("r_Height")->v = pv("res_y"); my_cvar_set_str(cv_at("r_AntialiasingMode"), pv("r_AntialiasingMode") == 0 ? "0" : pv("r_AntialiasingMode") == 2 ? "2" : "1"); return NULL; }
+/* a new game start: the profile holds w x h and AA mode aa */
+static void boot(int mode, int noups, int w, int h, int aa)
+{
+    n_cv = 0; cv_new("r_Width", 1280); cv_new("r_Height", 720); cv_new("r_NativeWidth", 0); cv_new("r_NativeHeight", 0); cv_new("r_Fullscreen", 1); cv_new("r_FullscreenNativeRes", 1);
+    cv_new("r_AntialiasingMode", 2); cv_new("r_MotionVectors", 1); cv_new("r_MotionBlurGBufferVelocity", 1);
+    g_cfg.mode = mode; g_no_upscaler = noups; g_dl.disabled = 0; g_mode_ups = 0; g_mode_rw = g_mode_rh = 0; g_own_w = g_own_h = 0; g_true_nw = g_true_nh = 0; g_startup_done = 0;
+    if (g_aa_vt && g_aa_vt != (void **)1) { g_aa_vt[7] = cv_seti; g_aa_vt[8] = cv_setf; g_aa_vt[9] = cv_sets; g_aa_vt[10] = cv_sets; }
+    g_aa_vt = NULL; aa_pin_install("test");
+    n_pr = 0; pput("res_x", w); pput("res_y", h); pput("res_fs", 1); pput("r_AntialiasingMode", aa);
+    my_SetLoad(NULL, pr, NULL, NULL);
+    g_startup_done = 1; g_bf_in = 1; mode_apply(mode, "ini");
+}
+static void test_sizes(void)
+{
+    int dw = 0, dh = 0; desk_size(&dw, &dh, 0); T(dw >= 640 && dh >= 480);
+    /* no upscaler: the player's lower resolution stays, in the game and in the profile */
+    boot(2, 1, dw - 100, dh - 80, 2); EQ(val("r_Width"), dw - 100); EQ(val("r_Height"), dh - 80); EQ(cv_at("r_Width")->writes, 0); EQ(val("r_AntialiasingMode"), 2);
+    my_SetSave(NULL, pr, NULL, NULL); EQ(pv("res_x"), dw - 100); EQ(pv("r_AntialiasingMode"), 2);
+    /* DLSS off: the same */
+    boot(MODE_NATIVE, 0, dw - 100, dh - 80, 2); EQ(val("r_Width"), dw - 100); EQ(cv_at("r_Width")->writes, 0); EQ(val("r_AntialiasingMode"), 2);
+    my_SetSave(NULL, pr, NULL, NULL); EQ(pv("res_x"), dw - 100);
+    /* DLSS Performance: half of the output; the profile gets the output size and the player's anti-aliasing */
+    boot(0, 0, dw, dh, 2); EQ(val("r_Width"), (dw + 1) / 2); EQ(val("r_AntialiasingMode"), 0); EQ(g_aa_want, 2);
+    my_SetSave(NULL, pr, NULL, NULL); EQ(pv("res_x"), dw); EQ(pv("res_y"), dh); EQ(pv("r_AntialiasingMode"), 2);
+    /* the settings page writes the 0 it reads back: the player's value is not lost */
+    my_cvar_set_int(cv_at("r_AntialiasingMode"), 0); my_SetSave(NULL, pr, NULL, NULL); EQ(pv("r_AntialiasingMode"), 2);
+    /* Off in the menu: output size, the game's own anti-aliasing; then the player picks a lower size and it stays */
+    g_true_nw = (UINT)dw; g_true_nh = (UINT)dh; mode_apply(MODE_NATIVE, "menu"); EQ(val("r_Width"), dw); EQ(val("r_AntialiasingMode"), 2);
+    cv_at("r_Width")->v = dw - 100; cv_at("r_Height")->v = dh - 80; watchdog_fast(); mode_apply(MODE_NATIVE, "menu"); EQ(val("r_Width"), dw - 100);
+    my_SetSave(NULL, pr, NULL, NULL); EQ(pv("res_x"), dw - 100);
+    /* and back on: DLSS Quality of the output */
+    mode_apply(2, "menu"); EQ(val("r_Width"), (int)((float)dw / 1.5f + 0.5f)); EQ(val("r_AntialiasingMode"), 0);
+    /* a profile with an old render size: repaired while DLSS runs, given back when it turns out that it cannot */
+    boot(2, 0, 853, 480, 2); EQ(pv("res_x"), dw); EQ(g_own_w, 853);
+    n_cv = 0; boot(2, 0, 800, 600 < dh ? 600 : 480, 2); g_no_upscaler = 1; g_mode_ups = 0; mode_apply(2, "ini"); EQ(val("r_Width"), 800);
+    /* DLSS fails in the middle of the game: the output size comes back */
+    boot(0, 0, dw, dh, 2); g_dl.disabled = 1; mode_apply(0, "resize"); EQ(val("r_Width"), dw); my_SetSave(NULL, pr, NULL, NULL); EQ(pv("res_x"), dw);
+    /* DLAA: the output size, DLSS does the anti-aliasing */
+    boot(MODE_DLAA, 0, dw - 100, dh - 80, 2); EQ(val("r_Width"), dw); EQ(val("r_AntialiasingMode"), 0);
+    g_dl.feature = (void *)8; g_dl.quality = 5; g_dl_stale = 0; mode_apply(MODE_NATIVE, "menu"); EQ(g_dl_stale, 1); g_dl.feature = NULL; g_dl_stale = 0;   /* DLAA -> Off frees DLSS */
+}
+static void test_menu(void)
+{
+    boot(2, 0, 1024, 768, 2); g_cv_dlssmode = g_cv_dlsspreset = g_cv_sharp = g_cv_fg = g_cv_gi = NULL; g_cfg.sharpness = 0.3f; g_cfg.preset = 0; g_cfg.fg = 0; g_cfg.gifull = 0;
+    dlssmode_register(); EQ(val("r_DLSSMode"), 2); EQ(val("r_DLSSPreset"), 0); EQ(val("r_DLSSSharpness"), 1); EQ(val("r_DLSSFrameGen"), 0);
+    cv_at("r_DLSSMode")->v = 4; dlssmode_poll(); EQ(g_cfg.mode, 0);
+    cv_at("r_DLSSSharpness")->v = 3; sharp_poll(); T(g_cfg.sharpness > 0.85f && g_cfg.sharpness < 0.95f);
+    cv_at("r_DLSSPreset")->v = 1; dlsspreset_poll(); EQ(g_cfg.preset, 1);
+    g_cfg.mode = 3; g_cfg.sharpness = 0; g_cfg.preset = 0; cfg_load(); EQ(g_cfg.mode, 0); T(g_cfg.sharpness > 0.85f); EQ(g_cfg.preset, 1);   /* what the menu saved is read back */
+    g_cfg.preset = 3; g_cfg.preset_val = 6; EQ(menu_preset(), 1); g_cfg.preset_val = 11; EQ(menu_preset(), 0);
+    cv_at("r_DLSSMode")->v = 0; dlssmode_poll(); EQ(g_cfg.mode, MODE_NATIVE);
+    g_cfg.fg = 3; cvars_resync(); EQ(val("r_DLSSFrameGen"), fg_multi() ? 3 : 2); g_cfg.fg = 0;
+    /* a key twice: the first line counts */
+    { WCHAR p[MAX_PATH + 40]; HANDLE h; DWORD w; static const char s[] = "Mode = DLAA\r\nmode = Balanced\r\n"; ini_path(p, L"\\KCDDLSS.ini");
+      h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); WriteFile(h, s, sizeof s - 1, &w, NULL); CloseHandle(h);
+      cfg_load(); EQ(g_cfg.mode, MODE_DLAA); ini_save_key("Mode", "mode", "Quality"); cfg_load(); EQ(g_cfg.mode, 2); }
+}
+/* ---- the options page */
+static void *pak_vt[60]; static void **pak_obj = pak_vt, *pak_ptr = &pak_obj; static char page[4096]; static SIZE_T page_n; static char got[65536]; static SIZE_T got_n;
+static void *pk_open(void *p, const char *n, const char *m, unsigned f) { (void)p; (void)n; (void)m; (void)f; return page; }
+static SIZE_T pk_read(void *p, void *b, SIZE_T n, void *f) { (void)p; (void)f; memcpy(b, page, n); return n; }
+static SIZE_T pk_size(void *p, void *f) { (void)p; (void)f; return page_n; }
+static int pk_close(void *p, void *f) { (void)p; (void)f; return 0; }
+static void *xml_buf(void *s, void **ret, const char *b, SIZE_T n, BYTE r) { (void)s; (void)ret; (void)r; got_n = n < sizeof got ? n : 0; memcpy(got, b, got_n); got[got_n] = 0; return got; }
+static void pg(const char *s) { while (*s) page[page_n++] = *s++; page[page_n] = 0; }
+static int num_after(const char *p, const char *key) { const char *q = mem_find(p, 400, key, 0); return q ? str_to_int(q + lstrlenA(key)) : -1; }
+static int has_node(int id) { char b[24], n[12]; int i, j; const char *t = "Node Id=\""; for (i = 0; t[i]; i++) b[i] = t[i]; utoa_w(n, (unsigned)id); for (j = 0; n[j]; j++) b[i++] = n[j]; b[i++] = '"'; b[i] = 0; return mem_find(got, got_n, b, 0) != NULL; }
+static int page_rows(int noups, int fg, int fg34)   /* nodes on the chain between the game's rows 824 and 557; -1: broken */
+{
+    static int from[128], to[128]; int n = 0, i, at = 824, steps = 0, bad = 0; const char *e; void *ret = NULL;
+    g_no_upscaler = noups; g_fg_menu = fg34; { WCHAR p[MAX_PATH + 40]; HANDLE h; ini_path(p, L"\\" FG_DLL); if (fg) { h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } else DeleteFileW(p); }
+    got_n = 0; menu_xml_load(NULL, &ret, "Libs/UI/UIActions/" MENU_XML_NAME, 0);
+    if (!got_n) return -2;
+    for (e = got; (e = mem_find(e, got_n - (SIZE_T)(e - got), "<Edge ", 0)) != NULL; e += 6) {
+        int in = num_after(e, "nodeIn=\""), out = num_after(e, "nodeOut=\"");
+        if ((in >= 980 && !has_node(in)) || (out >= 980 && !has_node(out))) { bad++; t_out("      edge to a missing node "); t_num(in); t_out(" "); t_num(out); t_out("\n"); }
+        if (mem_find(e, 90, "portIn=\"Call\" portOut=\"OnCall\"", 0) && n < 128) { from[n] = out; to[n++] = in; }
+    }
+    while (at != 557 && steps < 100) { for (i = 0; i < n && from[i] != at; i++) { } if (i == n) return -1; at = to[i]; steps++; }
+    return bad || steps >= 100 ? -1 : steps - 1;
+}
+static void test_page(void)
+{
+    int i; page_n = 0; pg("<Graph>\r\n  <Nodes>\r\n"); for (i = 0; i < 12; i++) pg("    <Node Id=\"1\" Class=\"Game:Start\" pos=\"0,0,0\" flags=\"0\">\r\n      <Inputs />\r\n    </Node>\r\n");
+    pg("  </Nodes>\r\n  <Edges>\r\n    <Edge nodeIn=\"557\" nodeOut=\"824\" portIn=\"Call\" portOut=\"OnCall\" enabled=\"1\" />\r\n  </Edges>\r\n</Graph>\r\n");
+    pak_vt[PAK_SLOT_FOPEN] = pk_open; pak_vt[PAK_SLOT_FREAD] = pk_read; pak_vt[PAK_SLOT_FGETSIZE] = pk_size; pak_vt[PAK_SLOT_FCLOSE] = pk_close; WH(A_PCRYPAK) = (BYTE *)&pak_ptr; g_loadxml_buf = (PFN_LoadXmlBuf)xml_buf;
+    EQ(page_rows(0, 0, 0), 16);   /* mode 1 + 7, model 1 + 2, sharpening 1 + 4 */
+    EQ(page_rows(0, 1, 0), 19);   /* + frame generation 1 + off, 2x */
+    EQ(page_rows(0, 1, 1), 21);   /* + 3x, 4x */
+    EQ(page_rows(1, 0, 0), 13);   /* no upscaler: + Unsupported twice, no sharpening */
+    g_no_upscaler = 0;
+}
+void game_entry(void)
+{
+    static BYTE renderer[0x10000]; int i;
+    InitializeCriticalSection(&g_log_cs); GetCurrentDirectoryW(MAX_PATH, g_dir);
+    for (i = 0; i < 40; i++) cv_vt[i] = cv_get; for (i = 0; i < 64; i++) con_vt[i] = con_get;
+    cv_vt[2] = cv_get; cv_vt[7] = cv_seti; cv_vt[8] = cv_setf; cv_vt[9] = cv_sets; cv_vt[10] = cv_sets; cv_vt[14] = cv_type; con_vt[CON_SLOT_REGISTERINT] = con_reg; con_vt[23] = con_get; con_vt[35] = con_exec;
+    g_wh_base = renderer; WH(A_CONSOLE) = (BYTE *)&con_ptr; WH(A_RENDERER) = renderer; WH(A_FN_ATTR_SETI) = (BYTE *)pr_set; WH(A_FN_ATTR_GETI) = (BYTE *)pr_get;
+    g_orig_setload = game_load; g_orig_setsave = game_save; g_cfg.prereq = 1; g_cfg.dlss = 1; g_cfg.gifull = 0; g_cfg.menurows = 1;
+    test_sizes(); test_menu(); test_page();
+    t_out(t_fail ? "FAIL  game test: " : "ok    game test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
+    ExitProcess((UINT)t_fail);
+}

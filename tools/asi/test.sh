@@ -29,11 +29,14 @@ s_build() {
 }
 s_table() { python3 addr_check.py addr_sig.h "$DLL" --steam; }
 s_resolver() { x86_64-w64-mingw32-gcc -O2 -o $T/addr_test.exe addr_test.c && wine $T/addr_test.exe "$(winepath -w "$DLL")"; }
-s_unit() {
-  x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
-    -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,unit_entry -I. -isystem ffx -o $T/unit_test.exe test/unit_test.c out/fgsl.o \
-    -lkernel32 -ladvapi32 -luser32 || return 1
-  mkdir -p $T/unit; ( cd $T/unit && timeout 120 wine ../unit_test.exe )
+s_unit() {   # unit_test, then game_test (console, profile and options page of the game, imitated)
+  local t bad=0; for t in unit game; do
+    x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
+      -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,${t}_entry -I. -isystem ffx -o $T/${t}_test.exe test/${t}_test.c out/fgsl.o \
+      -lkernel32 -ladvapi32 -luser32 || return 1
+    mkdir -p $T/$t; ( cd $T/$t && rm -f KCDDLSS.ini && timeout 120 wine ../${t}_test.exe ) || bad=1
+  done
+  return $bad
 }
 s_mac() {
   local n=../../work/mac/ngxtest
