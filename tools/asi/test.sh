@@ -43,17 +43,23 @@ s_mac() {
   mkdir -p $T/mac; [ -x $n/build.sh ] && { $n/build.sh && cp $n/nvngx.dll $T/mac/ || return 1; }
   ( cd $T/mac && timeout 120 wine ../mac_test.exe )
 }
-s_dcs() {   # a real D3D11 device (wined3d) on a virtual display
+s_dcs() {   # a real D3D11 device (wined3d) on a virtual display: dcs_test, then gpu_test
   command -v xvfb-run >/dev/null || { echo "ok skipped: no xvfb-run"; return 0; }
-  x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
-    -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,dcs_entry -I. -isystem ffx -o $T/dcs_test.exe test/dcs_test.c out/fgsl.o \
-    -lkernel32 -ladvapi32 -luser32 || return 1
+  local t; for t in dcs gpu; do
+    x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
+      -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,${t}_entry -I. -isystem ffx -o $T/${t}_test.exe test/${t}_test.c out/fgsl.o \
+      -lkernel32 -ladvapi32 -luser32 || return 1
+  done
   mkdir -p $T/dcs; cp ../../work/mac/dxmt072/d3d11-crossover.dll $T/dcs/ 2>/dev/null
   # its own Wine folder: the other steps' Wine session runs without a display, and programs that join it get none either
-  local p=/mnt/cache2/kcd-mac/wine-dcs; [ -d /mnt/cache2 ] || p=$PWD/$T/dcs/prefix; mkdir -p "$(dirname "$p")"   # 1.2 GB, made again when it is gone
-  ( cd $T/dcs && WINEPREFIX=$p WINEDLLOVERRIDES="mscoree,mshtml=" timeout 100 xvfb-run -a -s "-screen 0 640x480x24" wine ../dcs_test.exe ) > $T/dcs.out 2>&1
-  local r=$?; cat $T/dcs.out
-  [ $r = 0 ] || { [ $r = 137 ] && grep -q '^ok    dcs test: [0-9]* checks passed' $T/dcs.out && ! grep -q '^FAIL' $T/dcs.out; }   # Wine may be killed while it shuts down, after the result
+  local p=/mnt/cache2/kcd-mac/wine-dcs r bad=0; [ -d /mnt/cache2 ] || p=$PWD/$T/dcs/prefix; mkdir -p "$(dirname "$p")"   # 1.2 GB, made again when it is gone
+  for t in dcs gpu; do
+    ( cd $T/dcs && WINEPREFIX=$p WINEDLLOVERRIDES="mscoree,mshtml=" timeout 100 xvfb-run -a -s "-screen 0 640x480x24" wine ../${t}_test.exe ) > $T/$t.out 2>&1; r=$?
+    cat $T/$t.out
+    # Wine may be killed (137) while it shuts down, after the result: then the result line counts
+    [ $r = 0 ] || { [ $r = 137 ] && grep -q "^ok    $t test: [0-9]* checks passed" $T/$t.out && ! grep -q '^FAIL' $T/$t.out; } || bad=1
+  done
+  return $bad
 }
 s_hostmac() {
   local d=$T/host-macmode; mkdir -p $d; x86_64-w64-mingw32-gcc -O2 -o $d/host_test.exe test/host_test.c || return 1

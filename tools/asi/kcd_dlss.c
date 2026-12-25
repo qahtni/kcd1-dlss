@@ -969,10 +969,12 @@ static BYTE *g_wh_base;
 static struct {
     ID3D11Device *dev;
     NGX_Handle *feature; NGX_Parameter *params;
-    ID3D11Texture2D *out, *mv, *col; ID3D11ShaderResourceView *colsrv;   /* col: DLAA's copy of the back buffer (the back buffer itself cannot be read) */
+    ID3D11Texture2D *out, *mv, *col, *shp; ID3D11ShaderResourceView *outsrv; ID3D11RenderTargetView *shprtv;   /* shp: the sharpened output */
+    ID3D11ShaderResourceView *colsrv;   /* col: DLAA's copy of the back buffer (the back buffer itself cannot be read) */
     UINT rw, rh, nw, nh; DXGI_FORMAT out_fmt;
     int quality, phases, phase, reset, hold;
     int disabled;             /* DLSS failed while running: native size until the player picks a mode again */
+    int shp_failed;
     int efail, rebuilt;       /* EvaluateFeature errors in a row; the feature was already made again because of them */
     const char *why;          /* the reason, for the log and the player */
     unsigned int frames, errs;
@@ -1148,6 +1150,7 @@ static void dl_release_feature(void)
 {
     dm_native_free();
     if (g_dl.feature) { g_ngx.ReleaseFeature(g_dl.feature); g_dl.feature = NULL; }
+    REL(g_dl.shp); REL(g_dl.shprtv); REL(g_dl.outsrv); g_dl.shp_failed = 0;
     REL(g_dl.out); REL(g_dl.mv); REL(g_dl.colsrv); REL(g_dl.col);
 }
 
@@ -1751,6 +1754,83 @@ static void probe_frame(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Shade
 #define vdiff_frame(dev, ctx) ((void)0)
 #endif
 
+/* ---- Sharpening (1.2.0) ----
+ * NVIDIA took the sharpening out of DLSS (the Sharpness value does nothing since 2.5.1), so the plugin does it: AMD's RCAS (FidelityFX
+ * FSR 1, MIT licence) on the upscaled picture, before the game draws its UI. RCAS sharpens less where there is already a strong edge, so
+ * it makes no halos. It works on display values, which is what this picture has. k = strength 0..1. */
+static const char SHARP_HLSL[] =
+"cbuffer C : register(b0) { float k; float3 pad; };\n"
+"Texture2D<float4> t : register(t0);\n"
+"float4 vs(uint id : SV_VertexID) : SV_Position { float2 u = float2((id << 1) & 2, id & 2); return float4(u * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
+"float l(float3 c) { return c.g + 0.5 * (c.r + c.b); }\n"
+"float4 ps(float4 pos : SV_Position) : SV_Target {\n"
+"  int2 s; t.GetDimensions(s.x, s.y); int2 p = int2(pos.xy), m = s - 1;\n"
+"  float4 c = t.Load(int3(p, 0)); float3 e = c.rgb;\n"
+"  float3 b = t.Load(int3(clamp(p + int2(0, -1), 0, m), 0)).rgb, d = t.Load(int3(clamp(p + int2(-1, 0), 0, m), 0)).rgb;\n"
+"  float3 f = t.Load(int3(clamp(p + int2(1, 0), 0, m), 0)).rgb, h = t.Load(int3(clamp(p + int2(0, 1), 0, m), 0)).rgb;\n"
+"  float3 mn = min(min(b, d), min(f, h)), mx = max(max(b, d), max(f, h));\n"
+"  float3 lo = min(mn, e) / max(4 * mx, 1e-4), hi = (1 - max(mx, e)) / min(4 * mn - 4, -1e-4);\n"
+"  float3 lobe3 = max(-lo, hi); float lobe = clamp(max(lobe3.r, max(lobe3.g, lobe3.b)), -0.1875, 0) * k;\n"
+"  float bl = l(b), dl = l(d), fl = l(f), hl = l(h), el = l(e);\n"          /* single noisy pixels (film grain, DLSS leftovers) get half of it */
+"  float r = max(max(max(bl, dl), max(fl, hl)), el) - min(min(min(bl, dl), min(fl, hl)), el);\n"
+"  lobe *= 1 - 0.5 * saturate(abs(0.25 * (bl + dl + fl + hl) - el) / max(r, 1e-4));\n"
+"  return float4((lobe * (b + d + f + h) + e) / (4 * lobe + 1), c.a);\n"
+"}\n";
+static struct { ID3D11Device *dev; ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11Buffer *cb; int failed; } g_sh;
+static int sharp_init(ID3D11Device *dev)
+{
+    HMODULE dc; PFN_D3DCompile compile; ID3D10Blob *v = NULL, *p = NULL, *err = NULL; D3D11_BUFFER_DESC bd; const char *at = "D3DCompile";
+    if (g_sh.dev == dev && (g_sh.ps || g_sh.failed)) return !g_sh.failed;
+    REL(g_sh.vs); REL(g_sh.ps); REL(g_sh.cb); g_sh.dev = dev; g_sh.failed = 1;
+    dc = GetModuleHandleW(L"d3dcompiler_47.dll"); if (!dc) dc = LoadLibraryW(L"d3dcompiler_47.dll");
+    compile = dc ? (PFN_D3DCompile)(void *)GetProcAddress(dc, "D3DCompile") : NULL;
+    memset(&bd, 0, sizeof bd); bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (compile && SUCCEEDED(compile(SHARP_HLSL, sizeof SHARP_HLSL - 1, "kcd_dlss_sharp", NULL, NULL, "vs", "vs_5_0", (1 << 15), 0, &v, &err)) && v
+        && SUCCEEDED(compile(SHARP_HLSL, sizeof SHARP_HLSL - 1, "kcd_dlss_sharp", NULL, NULL, "ps", "ps_5_0", (1 << 15), 0, &p, &err)) && p) {
+        at = "create";
+        if (SUCCEEDED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(v), ID3D10Blob_GetBufferSize(v), NULL, &g_sh.vs))
+            && SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_sh.cb))
+            && SUCCEEDED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(p), ID3D10Blob_GetBufferSize(p), NULL, &g_sh.ps))) g_sh.failed = 0;
+    }
+    LOG(log_s(g_sh.failed ? "sharpen: shader failed at " : "sharpen: shader ready"); if (g_sh.failed) { log_s(at); if (err) { log_s(": "); log_s((const char *)ID3D10Blob_GetBufferPointer(err)); } });
+    REL(v); REL(p); REL(err);
+    return !g_sh.failed;
+}
+/* the picture to show: DLSS's output, or the sharpened copy of it. Called inside the saved-state window. */
+static ID3D11Resource *sharpen(ID3D11Device *dev, ID3D11DeviceContext *ctx)
+{
+    D3D11_VIEWPORT vp; D3D11_TEXTURE2D_DESC d; ID3D11RenderTargetView *rt[1]; ID3D11ShaderResourceView *sr[1]; ID3D11Buffer *cb[1]; float k[4] = { 0, 0, 0, 0 };
+    ID3D11Resource *plain = (ID3D11Resource *)g_dl.out;
+    if (!(g_cfg.sharpness > 0) || g_dl.shp_failed || !sharp_init(dev)) return plain;
+    if (!g_dl.shp) {
+        ID3D11Texture2D_GetDesc(g_dl.out, &d); d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_dl.shp)) || FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_dl.shp, NULL, &g_dl.shprtv))
+            || FAILED(ID3D11Device_CreateShaderResourceView(dev, plain, NULL, &g_dl.outsrv))) { REL(g_dl.shp); REL(g_dl.shprtv); REL(g_dl.outsrv); g_dl.shp_failed = 1; dl_fail("sharpen: texture failed, no sharpening"); return plain; }
+    }
+    k[0] = g_cfg.sharpness > 1 ? 1 : g_cfg.sharpness;
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_sh.cb, 0, NULL, k, 0, 0);
+    vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)g_dl.nw; vp.Height = (float)g_dl.nh; vp.MinDepth = 0; vp.MaxDepth = 1;
+    rt[0] = g_dl.shprtv; sr[0] = g_dl.outsrv; cb[0] = g_sh.cb;
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, rt, NULL);
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    ID3D11DeviceContext_OMSetBlendState(ctx, NULL, NULL, 0xffffffffu);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(ctx, g_sh.vs, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(ctx, NULL, NULL, 0);
+    ID3D11DeviceContext_HSSetShader(ctx, NULL, NULL, 0);
+    ID3D11DeviceContext_DSSetShader(ctx, NULL, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, g_sh.ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, cb);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, sr);
+    ID3D11DeviceContext_Draw(ctx, 3, 0);
+    sr[0] = NULL; ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, sr);
+    rt[0] = NULL; ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, rt, NULL);
+    return (ID3D11Resource *)g_dl.shp;
+}
+
 /* ---- 4x4 row-major float matrices (CryEngine Matrix44 convention: row vector * matrix) ---- */
 static void m4_mul(float *r, const float *a, const float *b)
 {
@@ -2199,7 +2279,7 @@ static void dlss_frame(BYTE *self)
 {
     int dlaa = g_cfg.mode == MODE_DLAA;
     ID3D11ShaderResourceView *dsrv, *csrv = NULL; ID3D11RenderTargetView *rtv = NULL;
-    ID3D11Resource *out_res = NULL, *col_res = NULL, *dep_res = NULL; ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL;
+    ID3D11Resource *out_res = NULL, *col_res = NULL, *dep_res = NULL, *shown = NULL; ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL;
     D3D11_TEXTURE2D_DESC od, cd, dd; CtxState st; NGX_Result r; float dsx, dsy, sx, sy;
     UINT rw = *(UINT *)(self + R_RENDER_W), rh = *(UINT *)(self + R_RENDER_H), nw = *(UINT *)(self + R_NATIVE_W), nh = *(UINT *)(self + R_NATIVE_H);
     dsrv = depth_view();
@@ -2266,7 +2346,7 @@ static void dlss_frame(BYTE *self)
             p_set_res(p, "Depth", dep_res); p_set_res(p, "MotionVectors", (ID3D11Resource *)g_dl.mv);
             p_set_f(p, "Jitter.Offset.X", g_jt_sx * g_dl.jx); p_set_f(p, "Jitter.Offset.Y", g_jt_sy * g_dl.jy);
             p_set_f(p, "MV.Scale.X", 1.0f); p_set_f(p, "MV.Scale.Y", 1.0f);
-            p_set_f(p, "Sharpness", g_cfg.sharpness);
+            p_set_f(p, "Sharpness", 0.0f);   /* DLSS ignores it; FSR / XeSS behind OptiScaler and MetalFX would sharpen on top of sharpen() */
             p_set_u(p, "DLSS.Render.Subrect.Dimensions.Width", rw); p_set_u(p, "DLSS.Render.Subrect.Dimensions.Height", rh);
             p_set_f(p, "DLSS.Exposure.Scale", 1.0f); p_set_f(p, "DLSS.Pre.Exposure", 1.0f);
             ctx_save(ctx, &st);
@@ -2293,10 +2373,10 @@ static void dlss_frame(BYTE *self)
             if (r == NGX_OK) probe_frame(dev, ctx, csrv, col_res, &cd);
             if (r == NGX_OK && g_dump_req) dump_frame(dev, ctx, col_res, &cd);
             if (DBG && r == NGX_OK) jt_frame(dev, ctx, self, col_res, &cd);
-            if (r == NGX_OK) fg_frame(ctx, dsrv, rw, rh, nw, nh);
+            if (r == NGX_OK) { shown = sharpen(dev, ctx); fg_frame(ctx, shown, dsrv, rw, rh, nw, nh); }
             ctx_restore(ctx, &st);
             if (r == NGX_OK) {
-                ID3D11DeviceContext_CopyResource(ctx, out_res, (ID3D11Resource *)g_dl.out);
+                ID3D11DeviceContext_CopyResource(ctx, out_res, shown);
                 g_dl.efail = 0;
                 if (g_dl.hold > 0) g_dl.hold--; else g_dl.reset = 0;   /* keep resetting ~0.5 s after a cut/load (stale history trace) */
                 if (g_dl.frames == 1000 || g_dl.frames == 20000) LOG(log_s("dlss: "); log_u(g_dl.frames); log_s(" frames upscaled so far, "); log_u((DWORD)g_dl.errs); log_s(" errors"));
@@ -2442,6 +2522,7 @@ static void exec_commands(char *p, const char *src)
 #ifdef KCDDLSS_DEBUG
         if (streq(name, "dlss")) { g_cfg.dlss = (int)parse_num(val); dl_drop_feature(); LOG(log_s("exec("); log_s(src); log_s("): DLSS evaluate "); log_i(g_cfg.dlss)); continue; }
 #endif
+        if (streq(name, "sharpen")) { g_cfg.sharpness = parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): sharpening "); log_i((int)(g_cfg.sharpness * 100)); log_s("%")); continue; }
         if (streq(name, "vdil")) { g_vdil = (int)parse_num(val); g_dl.reset = 1; g_dl.hold = 5; LOG(log_s("exec("); log_s(src); log_s("): object velocity dilation radius "); log_i(g_vdil)); continue; }
 #if DBG   /* development tools */
         if (streq(name, "jtest")) { int n = (int)parse_num(val); if (n < 1) n = 16; if (n > JT_MAX) n = JT_MAX; g_jt.n = 0; g_jt.want = n; LOG(log_s("exec("); log_s(src); log_s("): jitter test, "); log_i(n); log_s(" frames")); continue; }
@@ -2550,6 +2631,10 @@ static void *g_cv_dlsspreset; static int g_dlsspreset_last = -99;
 static void *g_cv_gi; static int g_gi_last = -99;
 #define CVAR_DLSSFG "r_DLSSFrameGen"   /* 1.1.0: frame generation 0 off, 2 3 4 = 2x 3x 4x (ini FrameGeneration, menu row) */
 static void *g_cv_fg; static int g_fg_last = -99;
+#define CVAR_DLSSSHARP "r_DLSSSharpness"   /* 1.2.0: menu row "Sharpening": 0 Off, 1 Low, 2 Medium, 3 High (ini Sharpness 0..1) */
+static void *g_cv_sharp; static int g_sharp_last = -99;
+static const char *const SHARP_INI[4] = { "0", "0.3", "0.6", "0.9" };
+static int sharp2menu(float v) { return v <= 0 ? 0 : v < 0.45f ? 1 : v < 0.75f ? 2 : 3; }   /* the row shows the nearest step; a value from the ini is used as it is */
 typedef void *(*PFN_RegisterInt)(void *console, const char *name, int value, int flags, const char *help, void *callback);
 static void *g_cv_dlssmode; static int g_dlssmode_last = -99;
 #define MENU_LAST 7   /* 1.0.0: 7 DLAA, second in the row; the older numbers stay as they were */
@@ -2627,10 +2712,25 @@ static void dlssmode_register(void)
     if (!g_cv_gi) g_cv_gi = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSGI, g_cfg.gifull ? 1 : 0, 0,
             "KCD DLSS plugin: global illumination size (ini GIFullRes). 0 the game's own values, 1 a third of the render size (e_svoTI_LowSpecMode 3 + e_svoTI_ResScaleBase 0)", NULL);
     if (g_cv_gi) g_gi_last = cvar_int(g_cv_gi);
+    g_cv_sharp = cvar_find(CVAR_DLSSSHARP);
+    if (!g_cv_sharp) g_cv_sharp = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSSHARP, sharp2menu(g_cfg.sharpness), 0,
+            "KCD DLSS plugin: sharpening of the 3D picture after the upscaling. 0 off, 1 low, 2 medium, 3 high", NULL);
+    if (g_cv_sharp) g_sharp_last = cvar_int(g_cv_sharp);
     g_cv_fg = cvar_find(CVAR_DLSSFG);
     if (!g_cv_fg) g_cv_fg = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSFG, g_cfg.fg <= 2 ? g_cfg.fg : !fg_multi() ? 2 : g_cfg.fg > 4 ? 4 : g_cfg.fg, 0,   /* only what the menu row can show */
             "KCD DLSS plugin: frame generation (needs DLSS / DLAA on). 0 off, 2 = 2x, 3 = 3x, 4 = 4x (3x and 4x: GeForce RTX 50 only). Turning it on needs a restart of the game when it was off at the start", NULL);
     if (g_cv_fg) { g_fg_last = cvar_int(g_cv_fg); LOG(log_s("menu: cvar " CVAR_DLSSFG " registered, value "); log_i(g_fg_last)); }
+}
+static void sharp_poll(void)   /* r_DLSSSharpness from the menu or the console */
+{
+    int v;
+    if (!g_cv_sharp) return;
+    v = cvar_int(g_cv_sharp);
+    if (v == g_sharp_last) return;
+    if (v < 0 || v > 3) { v = v < 0 ? 0 : 3; ((PFN_ForceSet)VT(g_cv_sharp, 10))(g_cv_sharp, v ? "3" : "0"); }
+    g_sharp_last = v; g_cfg.sharpness = parse_num(SHARP_INI[v]);
+    LOGC(log_s("menu: " CVAR_DLSSSHARP " -> "); log_i(v); log_s(" (Sharpness "); log_s(SHARP_INI[v]); log_s(")"));
+    ini_save_key("Sharpness", "sharpness", SHARP_INI[v]);
 }
 static void fg_poll(void)   /* r_DLSSFrameGen from the menu or the console */
 {
@@ -3037,7 +3137,7 @@ static void frame_tick(void)
     }
     if (g_startup_done) {
         if (g_fx_pending && fx_scan()) { g_fx_pending = 0; LOG(log_s("exec(init): post effects ready now")); fx_set("WaterRipples", 2, "init"); if (g_cfg.exec[0]) exec_commands(g_cfg.exec, "ini"); }
-        cmdfile_poll(); watchdog(); dlssmode_register(); dlssmode_poll(); dlsspreset_poll(); gi_poll(); fg_poll();
+        cmdfile_poll(); watchdog(); dlssmode_register(); dlssmode_poll(); dlsspreset_poll(); sharp_poll(); gi_poll(); fg_poll();
     }
 }
 #if DBG
@@ -3502,18 +3602,19 @@ static void *menu_xml_load(void *sys, void **sret, const char *file, BYTE reuse)
     if (!out.p) { VirtualFree(src, 0, MEM_RELEASE); menu_fail("out of memory"); return NULL; }
     sb_mem(&out, src, (SIZE_T)(nodes_end - src));
     g_row_unsupp = unsupp;
-    sb_s(&out, MENU_NODES_A); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_MODE); sb_s(&out, MENU_NODES_B); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_PRESET); if (fg) sb_s(&out, MENU_NODES_FG); if (fg34) sb_s(&out, MENU_NODES_FG34);
+    sb_s(&out, MENU_NODES_A); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_MODE); sb_s(&out, MENU_NODES_B); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_PRESET); if (!unsupp) sb_s(&out, MENU_NODES_SHARP); if (fg) sb_s(&out, MENU_NODES_FG); if (fg34) sb_s(&out, MENU_NODES_FG34);
     sb_mem(&out, nodes_end, (SIZE_T)(e_start - nodes_end));
     for (k = 1, prev = MENU_CHAIN_IDS[0]; k < (int)(sizeof MENU_CHAIN_IDS / sizeof MENU_CHAIN_IDS[0]); k++) {
         int id = MENU_CHAIN_IDS[k];
         if (!unsupp && (id == MENU_UNSUPP_MODE || id == MENU_UNSUPP_PRESET)) continue;
+        if (unsupp && id >= MENU_SHARP_FIRST && id <= MENU_SHARP_LAST) continue;
         if (!fg && id >= MENU_FG_FIRST && id <= MENU_FG_LAST) continue;
         if (!fg34 && id >= MENU_FG_3X && id <= MENU_FG_LAST) continue;
         sb_s(&out, "    <Edge nodeIn=\""); sb_u(&out, (unsigned)id); sb_s(&out, "\" nodeOut=\""); sb_u(&out, (unsigned)prev); sb_s(&out, "\" portIn=\"Call\" portOut=\"OnCall\" enabled=\"1\" />\r\n");
         prev = id;
     }
     sb_mem(&out, e_end, (SIZE_T)(edges_end - e_end));
-    sb_s(&out, MENU_EDGES_IO); if (fg) sb_s(&out, MENU_EDGES_FG);
+    sb_s(&out, MENU_EDGES_IO); if (!unsupp) sb_s(&out, MENU_EDGES_SHARP); if (fg) sb_s(&out, MENU_EDGES_FG);
     sb_mem(&out, edges_end, size - (SIZE_T)(edges_end - src));
     out.p[out.n] = 0; i = out.n;
     VirtualFree(src, 0, MEM_RELEASE);
@@ -3526,7 +3627,7 @@ static void *menu_xml_load(void *sys, void **sret, const char *file, BYTE reuse)
 #endif
     line = out.p;
     res = g_loadxml_buf(sys, sret, line, i, reuse);   /* the buffer stays allocated: the parser may keep string references (bReuseStrings) */
-    LOG(log_s("menu: " MENU_XML_NAME " patched in memory: "); log_u((DWORD)size); log_s(" -> "); log_u((DWORD)i); log_s(fg ? fg34 ? " bytes, DLSS / Upscaling + DLSS Model + Frame Generation (to 4x) rows" : " bytes, DLSS / Upscaling + DLSS Model + Frame Generation rows" : " bytes, DLSS / Upscaling + DLSS Model rows");
+    LOG(log_s("menu: " MENU_XML_NAME " patched in memory: "); log_u((DWORD)size); log_s(" -> "); log_u((DWORD)i); log_s(unsupp ? " bytes, " : " bytes, Sharpening + "); log_s(fg ? fg34 ? "DLSS / Upscaling + DLSS Model + Frame Generation (to 4x) rows" : "DLSS / Upscaling + DLSS Model + Frame Generation rows" : "DLSS / Upscaling + DLSS Model rows");
         log_s(unsupp ? " with the Unsupported choices (no upscaler on this system)" : ""); log_s(res && *sret ? "; parsed OK (no Mods\\KCDDLSS pak needed)" : "; PARSE FAILED: the game's own page is loaded instead"));
     if (!res || !*sret) return NULL;
     return res;

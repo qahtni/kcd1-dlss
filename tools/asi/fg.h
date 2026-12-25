@@ -228,14 +228,14 @@ static void fg_sl_input(void)   /* the same camera for Streamline: clip -> previ
     for (k = 0; k < 3; k++) { in->pos[k] = g_fg.pos[k]; in->up[k] = g_fg.up[k]; in->right[k] = g_fg.right[k]; in->fwd[k] = g_fg.fwd[k]; }
     in->nearz = g_fg.nearz; in->farz = g_fg.farz; in->fov = g_fg.fov; in->aspect = P[0] != 0 ? P[5] / P[0] : 1.0f; if (in->aspect < 0) in->aspect = -in->aspect;
 }
-static void fg_frame(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *depth, UINT rw, UINT rh, UINT nw, UINT nh)
+static void fg_frame(ID3D11DeviceContext *ctx, ID3D11Resource *shown, ID3D11ShaderResourceView *depth, UINT rw, UINT rh, UINT nw, UINT nh)
 {
     D3D11_VIEWPORT vp; ID3D11RenderTargetView *rt[1]; ID3D11ShaderResourceView *sr[1]; D3D11_TEXTURE2D_DESC od;
     if (!g_fg.sc || !g_cfg.fg || g_fg.fg_failed) return;
     if (nw != g_fg.w || nh != g_fg.h || !g_dl.out || !g_dl.mv) return;
     if (!tex_desc((ID3D11Resource *)g_dl.out, &od) || !fg_depth_shader()) return;
     if (!fg_tex(&g_fg.hud, nw, nh, od.Format) || !fg_tex(&g_fg.dep, rw, rh, DXGI_FORMAT_R32_FLOAT) || !fg_tex(&g_fg.mv, rw, rh, DXGI_FORMAT_R16G16_FLOAT)) { g_fg.fg_failed = 1; return; }
-    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_fg.hud.t11, (ID3D11Resource *)g_dl.out);
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_fg.hud.t11, shown);   /* what the game's back buffer gets, sharpened or not: the UI is found as the difference */
     ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_fg.mv.t11, (ID3D11Resource *)g_dl.mv);
     vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)rw; vp.Height = (float)rh; vp.MinDepth = 0; vp.MaxDepth = 1;
     rt[0] = g_fg.dep.rtv; sr[0] = depth;

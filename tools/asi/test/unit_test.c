@@ -46,6 +46,9 @@ void unit_entry(void)
     g_cfg.preset = 0; g_rtx = 4070; T(preset_value(0) == 13); T(preset_value(3) == 12); T(preset_value(2) == 11); g_rtx = 0; T(preset_value(0) == 13);
     g_rtx = 3080; for (i = 0; i < 6; i++) T(preset_value(i) == 11);
     g_rtx = 2060; T(preset_value(0) == 11); g_cfg.preset = 1; T(preset_value(0) == 5); g_cfg.preset = 3; g_cfg.preset_val = 13; T(preset_value(0) == 13); g_cfg.preset = 0; g_rtx = 0;
+    /* sharpening steps of the menu row */
+    for (i = 0; i < 4; i++) T(sharp2menu(parse_num(SHARP_INI[i])) == i);
+    T(sharp2menu(0.5f) == 2); T(sharp2menu(1.0f) == 3); T(sharp2menu(0.05f) == 1); T(sharp2menu(-1.0f) == 0);
     /* masked compare used by the byte-patch guards */
     T(same_m(a, a, m2, 4)); T(!same_m(a, b, m2, 4)); T(same_m(a, b, m, 4));
     /* ini: defaults, then a file in the current directory */
@@ -97,6 +100,7 @@ void unit_entry(void)
     if (compile) {
         t_shader(compile, MV_HLSL, sizeof MV_HLSL - 1, "vs", "vs_5_0", "MV_HLSL"); t_shader(compile, MV_HLSL, sizeof MV_HLSL - 1, "ps", "ps_5_0", "MV_HLSL");
         t_shader(compile, PROBE_HLSL, sizeof PROBE_HLSL - 1, "vs", "vs_5_0", "PROBE_HLSL"); t_shader(compile, PROBE_HLSL, sizeof PROBE_HLSL - 1, "ps", "ps_5_0", "PROBE_HLSL");
+        t_shader(compile, SHARP_HLSL, sizeof SHARP_HLSL - 1, "vs", "vs_5_0", "SHARP_HLSL"); t_shader(compile, SHARP_HLSL, sizeof SHARP_HLSL - 1, "ps", "ps_5_0", "SHARP_HLSL");
         t_shader(compile, DM_HLSL, sizeof DM_HLSL - 1, "vs", "vs_5_0", "DM_HLSL"); t_shader(compile, DM_HLSL, sizeof DM_HLSL - 1, "ps", "ps_5_0", "DM_HLSL");
     }
     t_out(t_fail ? "FAIL  unit test: " : "ok    unit test: "); { char nb[12]; int k = 11, x = t_n - t_fail; nb[k] = 0; do { nb[--k] = (char)('0' + x % 10); x /= 10; } while (x); t_out(nb + k); }
