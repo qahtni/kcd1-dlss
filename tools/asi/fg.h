@@ -61,7 +61,7 @@ static struct {
     ID3D12Fence *f12; UINT64 v; HANDLE ev;
     IDXGISwapChain4 *sc; ID3D12Resource *buf[2]; ffxContext scctx, fgctx; UINT fg_w, fg_h; int fg_failed, tear;
     DXGI_SWAP_CHAIN_DESC desc; BOOL fs; UINT w, h; HWND wnd; LONG cover_busy; volatile int hold;   /* hold: frames without generation after a window change */
-    FgTex bb, hud, dep, mv; ID3D11PixelShader *dps; int dps_failed;
+    FgTex bb, hud, dep, mv, fin; ID3D11PixelShader *dps; int dps_failed;
     int have, reset, gen, on;              /* have: this frame has DLSS input; gen: make a frame at this Present; on: what the swap chain was last told */
     UINT rw, rh; float jx, jy, nearz, farz, fov, pos[3], up[3], right[3], fwd[3];
     UINT64 id; LARGE_INTEGER t_last, freq; float ms;
@@ -69,6 +69,7 @@ static struct {
     UINT dbg; int only, dump;              /* console: fgdebug, fgonly, fgdump */
     ID3D12Device *d12p;                    /* Streamline's proxy of the device: the queue and the swap chain use it, so it stays */
     int sl, told_max; unsigned told_status;   /* DLSS Frame Generation instead of FSR 3 */
+    int ten, hdr; float peak;              /* with the KCDHDR plugin: 10-bit buffers filled from fin; hdr: Windows takes HDR10 now (-1 = not asked yet) */
     FgslIn in; float pv[16], pp[16], pc[3];   /* its input, and the camera of the frame before */
 } g_fg;
 static HRESULT (WINAPI *g_real_cdf1)(REFIID, void **);
@@ -78,6 +79,7 @@ static PFN_CreateSwapChain_ g_real_csc;
 static float fg_atan(float x) { float r; __asm__("fld1; fpatan" : "=t"(r) : "0"(x)); return r; }
 static float fg_len3(const float *a) { float s = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], r; __asm__("fsqrt" : "=t"(r) : "0"(s)); return r; }
 
+static int fg_file(const WCHAR *name); static int fg_sl_files(void);
 static void fg_msg(uint32_t type, const wchar_t *m) { static int n; if (n++ < 40) LOG(log_s(type == 0 ? "fg: FidelityFX error: " : "fg: FidelityFX: "); log_w(m)); }
 
 static struct FfxApiResource fg_res(ID3D12Resource *r, uint32_t fmt, UINT w, UINT h, uint32_t state)
@@ -107,6 +109,21 @@ static void fg_idle(void)
     if (SUCCEEDED(ID3D12CommandQueue_Signal(g_fg.q, g_fg.f12, ++g_fg.v))) fg_wait_value(g_fg.v, 10000);
 }
 
+/* ---- HDR: the KCDHDR plugin draws the game's picture after the tone map with 16 bits per colour and turns it into HDR10. With frame generation the swap chain
+ * is ours, so it does that through the functions it exports (kcdhdr_api.h): bb is still what the game draws to, fin the finished 10-bit picture. ---- */
+#include "kcdhdr_api.h"
+#define FG_FMT (g_fg.ten ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM)
+#define FG_FFX_FMT (g_fg.ten ? FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM : FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM)
+static struct { PFN_KCDHDR_Attach Attach; PFN_KCDHDR_State State; PFN_KCDHDR_Convert Convert; PFN_KCDHDR_FrameEnd FrameEnd; } g_hd;
+static int g_fg_broken;                    /* the swap chain could not be made: KCDHDR may make its own */
+static int fg_hd_find(void)
+{
+    HMODULE m = GetModuleHandleW(L"KCDHDR.asi"); if (!m) return 0;
+    g_hd.Attach = (PFN_KCDHDR_Attach)(void *)GetProcAddress(m, "KCDHDR_Attach"); g_hd.State = (PFN_KCDHDR_State)(void *)GetProcAddress(m, "KCDHDR_State");
+    g_hd.Convert = (PFN_KCDHDR_Convert)(void *)GetProcAddress(m, "KCDHDR_Convert"); g_hd.FrameEnd = (PFN_KCDHDR_FrameEnd)(void *)GetProcAddress(m, "KCDHDR_FrameEnd");
+    return g_hd.Attach && g_hd.State && g_hd.Convert && g_hd.FrameEnd;
+}
+__declspec(dllexport) int KCDDLSS_OwnsSwapChain(void) { return g_cfg.fg && !g_fg_broken && (!g_mac || g_mac_fg) && (fg_file(FG_DLL) || fg_sl_files()); }
 static void fg_tex_free(FgTex *t) { REL(t->rtv); REL(t->t12); REL(t->t11); t->w = t->h = 0; }
 static int fg_tex(FgTex *t, UINT w, UINT h, DXGI_FORMAT f)
 {
@@ -239,8 +256,9 @@ static void fg_frame(ID3D11DeviceContext *ctx, ID3D11Resource *shown, ID3D11Shad
     if (!g_fg.sc || !g_cfg.fg || g_fg.fg_failed) return;
     if (nw != g_fg.w || nh != g_fg.h || !g_dl.out || !g_dl.mv) return;
     if (!tex_desc((ID3D11Resource *)g_dl.out, &od) || !fg_depth_shader()) return;
-    if (!fg_tex(&g_fg.hud, nw, nh, od.Format) || !fg_tex(&g_fg.dep, rw, rh, DXGI_FORMAT_R32_FLOAT) || !fg_tex(&g_fg.mv, rw, rh, DXGI_FORMAT_R16G16_FLOAT)) { g_fg.fg_failed = 1; return; }
-    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_fg.hud.t11, shown);   /* what the game's back buffer gets, sharpened or not: the UI is found as the difference */
+    if (!fg_tex(&g_fg.hud, nw, nh, g_fg.ten ? DXGI_FORMAT_R10G10B10A2_UNORM : od.Format) || !fg_tex(&g_fg.dep, rw, rh, DXGI_FORMAT_R32_FLOAT) || !fg_tex(&g_fg.mv, rw, rh, DXGI_FORMAT_R16G16_FLOAT)) { g_fg.fg_failed = 1; return; }
+    if (g_fg.ten) { if (!g_hd.Convert((ID3D11Texture2D *)shown, g_fg.hud.rtv, 0)) return; }
+    else ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_fg.hud.t11, shown);   /* what the game's back buffer gets, sharpened or not: the UI is found as the difference */
     ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)g_fg.mv.t11, (ID3D11Resource *)g_dl.mv);
     vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)rw; vp.Height = (float)rh; vp.MinDepth = 0; vp.MaxDepth = 1;
     rt[0] = g_fg.dep.rtv; sr[0] = depth;
@@ -287,7 +305,7 @@ static void fg_dump_copy(ID3D12GraphicsCommandList *l, ID3D12Resource *src, D3D1
     if (FAILED(ID3D12Device_CreateCommittedResource(g_fg.d12, &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &FG_IID_Res12, (void **)&g_fgd.rb[i]))) { g_fgd.rb[i] = NULL; return; }
     memset(&s, 0, sizeof s); memset(&d, 0, sizeof d);
     s.pResource = src; s.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    d.pResource = g_fgd.rb[i]; d.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; d.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d.PlacedFootprint.Footprint.Width = g_fg.w; d.PlacedFootprint.Footprint.Height = g_fg.h; d.PlacedFootprint.Footprint.Depth = 1; d.PlacedFootprint.Footprint.RowPitch = g_fgd.pitch;
+    d.pResource = g_fgd.rb[i]; d.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; d.PlacedFootprint.Footprint.Format = FG_FMT; d.PlacedFootprint.Footprint.Width = g_fg.w; d.PlacedFootprint.Footprint.Height = g_fg.h; d.PlacedFootprint.Footprint.Depth = 1; d.PlacedFootprint.Footprint.RowPitch = g_fgd.pitch;
     if (st != D3D12_RESOURCE_STATE_COPY_SOURCE) fg_barrier(l, src, st, D3D12_RESOURCE_STATE_COPY_SOURCE);
     ID3D12GraphicsCommandList_CopyTextureRegion(l, &d, 0, 0, 0, &s, NULL);
     if (st != D3D12_RESOURCE_STATE_COPY_SOURCE) fg_barrier(l, src, D3D12_RESOURCE_STATE_COPY_SOURCE, st);
@@ -303,7 +321,7 @@ static void fg_dump_write(void)
         if (h != INVALID_HANDLE_VALUE && g_fgd.w <= 8192) {
             hd[n++] = 'P'; hd[n++] = '6'; hd[n++] = '\n'; utoa_w(num, g_fgd.w); for (t = num; *t; t++) hd[n++] = *t; hd[n++] = ' '; utoa_w(num, g_fgd.h); for (t = num; *t; t++) hd[n++] = *t; hd[n++] = '\n'; for (t = "255\n"; *t; t++) hd[n++] = *t;
             WriteFile(h, hd, (DWORD)n, &w, NULL);
-            for (y = 0; y < g_fgd.h; y++) { const BYTE *s = p + (SIZE_T)y * g_fgd.pitch; for (x = 0; x < g_fgd.w; x++) { row[x * 3] = s[x * 4]; row[x * 3 + 1] = s[x * 4 + 1]; row[x * 3 + 2] = s[x * 4 + 2]; } WriteFile(h, row, g_fgd.w * 3, &w, NULL); }
+            for (y = 0; y < g_fgd.h; y++) { const BYTE *s = p + (SIZE_T)y * g_fgd.pitch; for (x = 0; x < g_fgd.w; x++) { DWORD v = ((const DWORD *)s)[x]; int k, b = g_fg.ten ? 10 : 8; for (k = 0; k < 3; k++) row[x * 3 + (UINT)k] = (BYTE)(v >> (b * k + b - 8)); } WriteFile(h, row, g_fgd.w * 3, &w, NULL); }
             CloseHandle(h);
         }
         ID3D12Resource_Unmap(g_fgd.rb[i], 0, NULL); REL(g_fgd.rb[i]);
@@ -316,6 +334,12 @@ static ffxReturnCode_t fg_generate_cb(ffxDispatchDescFrameGeneration *p, void *u
     ffxReturnCode_t r; (void)user;
     if (!g_fg.gen || !g_fg.fgctx) { p->numGeneratedFrames = 0; return FFX_API_RETURN_ERROR; }   /* nothing to generate from: only the real frame is shown */
     if (g_fg.gen == 2) p->reset = true;
+    if (g_fg.ten) {   /* the swap chain knows the colour space, but the brightness only from the display: KCDHDR's peak may be another one */
+        static int said = -1; int pq = g_fg.hdr > 0;
+        if (said != pq) { said = pq; LOG(log_s("fg: transfer function "); log_u(p->backbufferTransferFunction); log_s(", up to "); log_u((unsigned)p->minMaxLuminance[1]); log_s(" nits; KCDHDR: "); log_s(pq ? "HDR10, up to " : "SDR, up to "); log_u((unsigned)g_fg.peak)); }
+        p->backbufferTransferFunction = pq ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_PQ : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+        if (pq && g_fg.peak > 0) { p->minMaxLuminance[0] = 0; p->minMaxLuminance[1] = g_fg.peak; }
+    }
     r = g_fg.Dispatch(&g_fg.fgctx, &p->header);
     if (r != FFX_API_RETURN_OK) { p->numGeneratedFrames = 0; FG_LOG_ERR("generation dispatch", r); return r; }
     g_fg.made++;
@@ -323,7 +347,7 @@ static ffxReturnCode_t fg_generate_cb(ffxDispatchDescFrameGeneration *p, void *u
     if (g_fg.dump == 1) {
         g_fg.dump = 2; g_fgd.wait = 3;
         fg_dump_copy((ID3D12GraphicsCommandList *)p->commandList, (ID3D12Resource *)p->outputs[0].resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 0);
-        fg_dump_copy((ID3D12GraphicsCommandList *)p->commandList, g_fg.bb.t12, D3D12_RESOURCE_STATE_COMMON, 1);
+        fg_dump_copy((ID3D12GraphicsCommandList *)p->commandList, g_fg.ten ? g_fg.fin.t12 : g_fg.bb.t12, D3D12_RESOURCE_STATE_COMMON, 1);
     }
 #endif
     return r;
@@ -337,8 +361,8 @@ static int fg_ctx(void)
     v3 = fg_versions(FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, "frame generation");
     memset(&c, 0, sizeof c); memset(&be, 0, sizeof be); memset(&ov, 0, sizeof ov);
     c.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; c.header.pNext = &be.header;
-    c.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | (DBG ? FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING : 0);
-    c.displaySize.width = g_fg.w; c.displaySize.height = g_fg.h; c.maxRenderSize = c.displaySize; c.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+    c.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | (g_fg.ten && g_fg.hdr > 0 ? FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE : 0) | (DBG ? FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING : 0);
+    c.displaySize.width = g_fg.w; c.displaySize.height = g_fg.h; c.maxRenderSize = c.displaySize; c.backBufferFormat = FG_FFX_FMT;
     be.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12; be.device = g_fg.d12;
     if (v3 && !g_cfg.fgml) { ov.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION; ov.versionId = v3; be.header.pNext = &ov.header; }
     r = g_fg.Create(&g_fg.fgctx, &c.header, NULL);
@@ -355,7 +379,7 @@ static void fg_configure(int on, UINT64 id)
     c.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION; c.swapChain = g_fg.sc; c.frameGenerationCallback = fg_generate_cb;
     c.frameGenerationEnabled = on != 0; c.allowAsyncWorkloads = false; c.onlyPresentGenerated = g_fg.only != 0; c.flags = g_fg.dbg; c.frameID = id;
     c.generationRect.width = (int32_t)g_fg.w; c.generationRect.height = (int32_t)g_fg.h;
-    if (on && g_fg.hud.t12) c.HUDLessColor = fg_res(g_fg.hud.t12, FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM, g_fg.hud.w, g_fg.hud.h, FFX_API_RESOURCE_STATE_COMMON);
+    if (on && g_fg.hud.t12) c.HUDLessColor = fg_res(g_fg.hud.t12, FG_FFX_FMT, g_fg.hud.w, g_fg.hud.h, FFX_API_RESOURCE_STATE_COMMON);
     r = g_fg.Configure(&g_fg.fgctx, &c.header);
     if (r != FFX_API_RETURN_OK) FG_LOG_ERR("configure", r);
     if (g_fg.on != on) { g_fg.on = on; LOG(log_s("fg: generation "); log_s(on ? "on" : "off")); }
@@ -433,10 +457,45 @@ static HRESULT fg_lost(HRESULT hr)   /* what Present answers after a failure: AM
     if (!said) { said = 1; LOGC(log_s("fg: the graphics driver stopped (D3D12 device removed, reason "); log_x((ULONG_PTR)(DWORD)why); log_s("): the game is told")); }
     return DXGI_ERROR_DEVICE_REMOVED;
 }
+/* bb exists: KCDHDR takes part from here on, or the swap chain goes back to 8 bits */
+static void fg_hd_attach(void)
+{
+    HRESULT hr;
+    if (!g_fg.ten) return;
+    g_fg.hdr = -1;
+    if (fg_tex(&g_fg.fin, g_fg.w, g_fg.h, DXGI_FORMAT_R10G10B10A2_UNORM) && g_hd.Attach(g_fg.d11, g_fg.wnd, g_fg.bb.t11)) return;
+    g_hd.Attach(g_fg.d11, g_fg.wnd, NULL); g_fg.ten = 0; fg_tex_free(&g_fg.fin);
+    hr = IDXGISwapChain4_ResizeBuffers(g_fg.sc, 2, g_fg.w, g_fg.h, DXGI_FORMAT_R8G8B8A8_UNORM, g_fg.sl && g_fg.tear ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+    LOGC(log_s("fg: KCDHDR cannot work with this swap chain: no HDR (result "); log_x((ULONG_PTR)(DWORD)hr); log_s(")"));
+}
+static void fg_hd_mode(void)   /* Windows' HDR switch, also while the game runs */
+{
+    KcdHdrState s; int h; HRESULT hr; memset(&s, 0, sizeof s); s.size = sizeof s;
+    if (!g_hd.State(&s)) return;
+    h = s.hdr != 0; g_fg.peak = s.peak;
+    if (h == g_fg.hdr) return;
+    if (g_fg.fgctx) fg_configure(0, g_fg.id);
+    fg_idle(); fg_ctx_free();
+    g_fg.hdr = h; g_fg.reset = 1; if (g_fg.hold < 3) g_fg.hold = 3;
+    hr = IDXGISwapChain4_SetColorSpace1(g_fg.sc, h ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    LOGC(log_s("fg: output is now "); log_s(h ? "HDR10, up to " : "SDR in 10 bits, up to "); log_u((unsigned)s.peak); log_s(" nits (result "); log_x((ULONG_PTR)(DWORD)hr); log_s(")"));
+}
+static HRESULT fg_present_(UINT sync, UINT flags);
 static HRESULT fg_present(UINT sync, UINT flags)
 {
-    int s = (int)(g_fg.presents % FG_RING); UINT idx; ID3D12GraphicsCommandList *l = g_fg.list[s]; ID3D12CommandList *cl[1]; HRESULT hr; LARGE_INTEGER t; int on = g_cfg.fg != 0;
+    HRESULT hr;
     if (flags & DXGI_PRESENT_TEST) return IDXGISwapChain4_Present(g_fg.sc, sync, flags);
+    if (!g_fg.ten) return fg_present_(sync, flags);
+    fg_hd_mode();
+    if (!g_hd.Convert(g_fg.bb.t11, g_fg.fin.rtv, KCDHDR_FINAL)) { static int n; if (n++ < 5) { LOG(log_s("fg: KCDHDR did not convert this frame")); g_fg.have = 0; } }
+    hr = fg_present_(sync, flags);
+    g_hd.FrameEnd();
+    return hr;
+}
+static HRESULT fg_present_(UINT sync, UINT flags)
+{
+    int s = (int)(g_fg.presents % FG_RING); UINT idx; ID3D12GraphicsCommandList *l = g_fg.list[s]; ID3D12CommandList *cl[1]; HRESULT hr; LARGE_INTEGER t; int on = g_cfg.fg != 0;
+    ID3D12Resource *src = g_fg.ten ? g_fg.fin.t12 : g_fg.bb.t12;
     if (!g_fg.buf[0] && !fg_bufs()) return fg_lost(S_OK);
     if (g_fg.hold > 0) { g_fg.hold--; g_fg.have = 0; g_fg.reset = 1; }   /* the window is changing: NVIDIA wants its frame generation off then */
     QueryPerformanceCounter(&t);
@@ -448,9 +507,9 @@ static HRESULT fg_present(UINT sync, UINT flags)
     idx = IDXGISwapChain4_GetCurrentBackBufferIndex(g_fg.sc) & 1;
     hr = ID3D12CommandAllocator_Reset(g_fg.alloc[s]); if (SUCCEEDED(hr)) hr = ID3D12GraphicsCommandList_Reset(l, g_fg.alloc[s], NULL);
     if (FAILED(hr)) { FG_LOG_ERR("command list reset", hr); return hr; }
-    fg_barrier(l, g_fg.bb.t12, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE); fg_barrier(l, g_fg.buf[idx], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
-    ID3D12GraphicsCommandList_CopyResource(l, g_fg.buf[idx], g_fg.bb.t12);
-    fg_barrier(l, g_fg.bb.t12, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON); fg_barrier(l, g_fg.buf[idx], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+    fg_barrier(l, src, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE); fg_barrier(l, g_fg.buf[idx], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyResource(l, g_fg.buf[idx], src);
+    fg_barrier(l, src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON); fg_barrier(l, g_fg.buf[idx], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
     g_fg.gen = 0;
     if (!on) g_fg.fg_failed = 0;            /* off and on again tries again */
     if (g_fg.sl) {                          /* Streamline makes the frames inside Present; it only gets its input here, after the list has gone */
@@ -520,13 +579,16 @@ static HRESULT STDMETHODCALLTYPE fsc_ResizeBuffers(IDXGISwapChain *t, UINT n, UI
     if (w && w == g_fg.w && h == g_fg.h && g_fg.bb.t11 && g_fg.buf[0]) return S_OK;      /* same size: nothing in it depends on the window */
     if (g_fg.sl) { fgsl_off(); g_fg.on = 0; }
     if (g_fg.fgctx) fg_configure(0, g_fg.id);
+    if (g_fg.ten) g_hd.Attach(g_fg.d11, g_fg.wnd, NULL);
     fg_idle(); fg_ctx_free(); fg_bufs_free();
-    hr = IDXGISwapChain4_ResizeBuffers(g_fg.sc, 2, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, g_fg.sl && g_fg.tear ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-    if (FAILED(hr)) { FG_LOG_ERR("ResizeBuffers", hr); fg_bufs(); return hr; }
+    hr = IDXGISwapChain4_ResizeBuffers(g_fg.sc, 2, w, h, FG_FMT, g_fg.sl && g_fg.tear ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+    if (FAILED(hr)) { FG_LOG_ERR("ResizeBuffers", hr); fg_hd_attach(); fg_bufs(); return hr; }
     if (SUCCEEDED(IDXGISwapChain4_GetDesc1(g_fg.sc, &d1)) && d1.Width) { w = d1.Width; h = d1.Height; }
     g_fg.w = w; g_fg.h = h; g_fg.desc.BufferDesc.Width = w; g_fg.desc.BufferDesc.Height = h; if (n) g_fg.desc.BufferCount = n; if (f) g_fg.desc.BufferDesc.Format = f; g_fg.desc.Flags = flags;
     g_fg.reset = 1; g_fg.have = 0; g_fg.fg_failed = 0;
-    if (!fg_tex(&g_fg.bb, w, h, DXGI_FORMAT_R8G8B8A8_UNORM) || !fg_bufs()) return E_FAIL;
+    if (!fg_tex(&g_fg.bb, w, h, DXGI_FORMAT_R8G8B8A8_UNORM)) return E_FAIL;
+    fg_hd_attach();
+    if (!fg_bufs()) return E_FAIL;
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE fsc_ResizeTarget(IDXGISwapChain *t, const DXGI_MODE_DESC *m) { (void)t; g_fg.hold = 30; if (g_fg.fs) { fg_cover(); return S_OK; } return IDXGISwapChain4_ResizeTarget(g_fg.sc, m); }
@@ -541,15 +603,16 @@ static void fg_teardown(void)
     int i;
     if (g_fg.fgctx) fg_configure(0, g_fg.id);
     if (g_fg.sl) fgsl_off();
+    if (g_fg.ten && g_fg.d11) g_hd.Attach(g_fg.d11, g_fg.wnd, NULL);
     fg_idle(); fg_ctx_free(); fg_bufs_free();
     if (g_fg.sl) fgsl_shutdown();           /* before the device goes */
-    fg_tex_free(&g_fg.hud); fg_tex_free(&g_fg.dep); fg_tex_free(&g_fg.mv); fg_tex_free(&g_fg.bb); REL(g_fg.dps);
+    fg_tex_free(&g_fg.hud); fg_tex_free(&g_fg.dep); fg_tex_free(&g_fg.mv); fg_tex_free(&g_fg.bb); fg_tex_free(&g_fg.fin); REL(g_fg.dps);
     REL(g_fg.sc);
     if (g_fg.scctx) { g_fg.Destroy(&g_fg.scctx, NULL); g_fg.scctx = NULL; }
     for (i = 0; i < FG_RING; i++) { REL(g_fg.list[i]); REL(g_fg.alloc[i]); g_fg.slot_v[i] = 0; }
     REL(g_fg.f11); REL(g_fg.f12); REL(g_fg.q); REL(g_fg.d12p); REL(g_fg.d12); REL(g_fg.ctx4); REL(g_fg.ctx); REL(g_fg.d11_5); REL(g_fg.d11);
     if (g_fg.ev) { CloseHandle(g_fg.ev); g_fg.ev = NULL; }
-    g_fg.v = 0; g_fg.on = 0; g_fg.have = 0; g_fg.sl = 0;
+    g_fg.v = 0; g_fg.on = 0; g_fg.have = 0; g_fg.sl = 0; g_fg.ten = 0;
 }
 
 static HRESULT fg_sl_chain(const DXGI_SWAP_CHAIN_DESC *d, DXGI_SWAP_CHAIN_DESC1 *d1)   /* the swap chain from Streamline's factory (our own factory: the game's stays as it is) */
@@ -599,8 +662,9 @@ static HRESULT fg_create(IDXGIFactory *fac, IUnknown *dev, const DXGI_SWAP_CHAIN
     hr = ID3D11Device5_OpenSharedFence(g_fg.d11_5, sh, &FG_IID_Fence11, (void **)&g_fg.f11); CloseHandle(sh); if (FAILED(hr)) goto fail;
     g_fg.ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     QueryPerformanceFrequency(&g_fg.freq);
+    g_fg.wnd = d->OutputWindow; g_fg.ten = fg_hd_find() && g_hd.Attach(g_fg.d11, d->OutputWindow, NULL);   /* 1 = it is switched on */
     memset(&d1, 0, sizeof d1);
-    d1.Width = d->BufferDesc.Width; d1.Height = d->BufferDesc.Height; d1.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d1.SampleDesc.Count = 1; d1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d1.BufferCount = 2;
+    d1.Width = d->BufferDesc.Width; d1.Height = d->BufferDesc.Height; d1.Format = FG_FMT; d1.SampleDesc.Count = 1; d1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d1.BufferCount = 2;
     d1.Scaling = DXGI_SCALING_STRETCH; d1.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; d1.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
     memset(&c, 0, sizeof c); c.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_FOR_HWND_DX12;
     memset(&ver, 0, sizeof ver); ver.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_DX12; ver.version = FFX_FRAMEGENERATION_SWAPCHAIN_DX12_VERSION; c.header.pNext = &ver.header;
@@ -612,7 +676,8 @@ static HRESULT fg_create(IDXGIFactory *fac, IUnknown *dev, const DXGI_SWAP_CHAIN
     at = "the FidelityFX swap chain"; r = g_fg.Create(&g_fg.scctx, &c.header, NULL); hr = r == FFX_API_RETURN_OK && g_fg.sc ? S_OK : (HRESULT)(0xA0000000u | r); if (FAILED(hr)) { g_fg.scctx = NULL; g_fg.sc = NULL; goto fail; }
 chain:
     if (SUCCEEDED(IDXGISwapChain4_GetDesc1(g_fg.sc, &d1)) && d1.Width) { g_fg.w = d1.Width; g_fg.h = d1.Height; } else { g_fg.w = d->BufferDesc.Width; g_fg.h = d->BufferDesc.Height; }
-    at = "the back buffer"; hr = E_FAIL; if (!fg_tex(&g_fg.bb, g_fg.w, g_fg.h, DXGI_FORMAT_R8G8B8A8_UNORM) || !fg_bufs()) goto fail;
+    at = "the back buffer"; hr = E_FAIL; if (!fg_tex(&g_fg.bb, g_fg.w, g_fg.h, DXGI_FORMAT_R8G8B8A8_UNORM)) goto fail;
+    fg_hd_attach(); if (!fg_bufs()) goto fail;
     REL(ad); REL(dx);
     g_fg.desc = *d; g_fg.wnd = d->OutputWindow; g_fg.fs = !d->Windowed; g_fg.ref = 1; g_fg.com.lpVtbl = &FSC_VTBL; g_fg.presents = g_fg.made = g_fg.skipped = 0; g_fg.reset = 1; g_fg.fg_failed = 0;
     if (g_fg.fs) fg_cover();
@@ -625,10 +690,14 @@ fail:
 
 static HRESULT STDMETHODCALLTYPE my_CreateSwapChain(IDXGIFactory *f, IUnknown *dev, DXGI_SWAP_CHAIN_DESC *d, IDXGISwapChain **out)
 {
-    if (g_cfg.fg && dev && d && out && !g_fg.sc) {
+    if (g_cfg.fg && dev && d && out && !g_fg.sc && !g_fg_broken) {
         LOG(log_s("fg: the game makes its swap chain: "); log_u(d->BufferDesc.Width); log_s("x"); log_u(d->BufferDesc.Height); log_s(" format "); log_u(d->BufferDesc.Format); log_s(", "); log_u(d->BufferCount); log_s(" buffers, "); log_s(d->Windowed ? "windowed" : "fullscreen"); log_s(", flags "); log_x(d->Flags));
         WCHAR name[128]; int sl = fg_sl_files() && device_vendor((ID3D11Device *)dev, name, 128) == 0x10de && g_rtx >= 4000;
-        if ((sl && SUCCEEDED(fg_create(f, dev, d, 1))) || SUCCEEDED(fg_create(f, dev, d, 0))) { *out = &g_fg.com; LOGC(log_s("fg: frame generation swap chain in place ("); log_u(g_fg.w); log_s("x"); log_u(g_fg.h); log_s(g_fg.sl ? ", DLSS Frame Generation)" : ", FSR 3)")); return S_OK; }
+        if ((sl && SUCCEEDED(fg_create(f, dev, d, 1))) || SUCCEEDED(fg_create(f, dev, d, 0))) { *out = &g_fg.com; LOGC(log_s("fg: frame generation swap chain in place ("); log_u(g_fg.w); log_s("x"); log_u(g_fg.h); log_s(g_fg.sl ? ", DLSS Frame Generation" : ", FSR 3"); log_s(g_fg.ten ? ", 10 bits for KCDHDR)" : ")")); return S_OK; }
+        if (fg_hd_find()) {   /* KCDHDR has left the swap chain to us: ask again, now it makes its own */
+            PFN_CreateSwapChain_ again = (PFN_CreateSwapChain_)(*(void ***)f)[10];
+            g_fg_broken = 1; if (again != my_CreateSwapChain) return again(f, dev, d, out);
+        }
     }
     return g_real_csc(f, dev, d, out);
 }

@@ -1,6 +1,8 @@
 /* gpu_test.c: the plugin's own drawing passes on a real D3D11 device (Wine's wined3d on a virtual display), checked pixel by pixel.
  *   sharpen(): Sharpness 0 hands DLSS's output through; flat areas and alpha stay as they are; an edge gets steeper, more with more strength;
  *              nothing is pushed to black or white; no reference is left over.
+ *   HDR: fold and unfold give the same picture back up to 25 times paper white, DLSS's input stays in 0..1, sharpening a highlight invents nothing.
+ *   hook_ctx(): a context whose function table another plugin has replaced (as KCDHDR does) is neither hooked twice nor lost.
  * Cannot test: DLSS itself, the game. Run: see ../test.sh. Exit code = failed checks. */
 #include "../kcd_dlss.c"
 static int t_fail, t_n;
@@ -35,9 +37,9 @@ static void test_sharpen(void)
     }
     g_dl.out = mktex(W, W, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, src, W * 4); g_dl.nw = g_dl.nh = W;
     ID3D11Texture2D_AddRef(g_dl.out); r0 = ID3D11Texture2D_Release(g_dl.out);
-    g_cfg.sharpness = 0; T(sharpen(D, C) == (ID3D11Resource *)g_dl.out); T(g_dl.shp == NULL);
-    g_cfg.sharpness = 0.3f; r = sharpen(D, C); T(r != NULL && r == (ID3D11Resource *)g_dl.shp); readback(r, dst, W * 4);
-    g_cfg.sharpness = 0.9f; r = sharpen(D, C); T(r == (ID3D11Resource *)g_dl.shp); readback(r, dst2, W * 4);
+    g_cfg.sharpness = 0; T(sharpen(D, C, 0) == (ID3D11Resource *)g_dl.out); T(g_dl.shp == NULL);
+    g_cfg.sharpness = 0.3f; r = sharpen(D, C, 0); T(r != NULL && r == (ID3D11Resource *)g_dl.shp); readback(r, dst, W * 4);
+    g_cfg.sharpness = 0.9f; r = sharpen(D, C, 0); T(r == (ID3D11Resource *)g_dl.shp); readback(r, dst2, W * 4);
     for (bad = 0, y = 0; y < W; y++) for (x = 0; x < W; x++) if (px(dst, x, y, 3) != px(src, x, y, 3) || px(dst2, x, y, 3) != px(src, x, y, 3)) bad++;
     T(bad == 0);                                                                    /* alpha */
     for (bad = 0, y = 0; y < W; y++) for (x = 0; x < W; x++) if ((x < 8 || (x > 13 && x < 29) || x > 34)) for (c = 0; c < 3; c++) if (px(dst2, x, y, c) != px(src, x, y, c)) bad++;
@@ -69,6 +71,31 @@ static void test_info(void)   /* the status line: every pixel of a letter agains
     g_no_upscaler = 1; g_dl.why = NULL; info_text(); T(g_in.len[1] > 10); g_no_upscaler = 0; g_cfg.fg = 0; ID3D11Texture2D_Release(t);
 }
 static float half(unsigned h) { int e = (h >> 10) & 31, i; float v = (float)(h & 1023) / 1024.0f + (e ? 1.0f : 0.0f); if (!e) e = 1; for (i = e; i < 15; i++) v *= 0.5f; for (i = 15; i < e; i++) v *= 2; return h & 0x8000 ? -v : v; }
+static unsigned short tohalf(float v) { int e = 15; if (v < 0.0001f) return 0; while (v >= 2) { v *= 0.5f; e++; } while (v < 1) { v *= 2; e--; } return (unsigned short)(e << 10 | (int)((v - 1) * 1024.0f + 0.5f)); }
+static unsigned short t_h[W * W * 4], t_f[W * W * 4], t_u[W * W * 4];
+static void test_hdr(void)
+{
+    static const float tint[4][3] = { { 1, 1, 1 }, { 1, 0.6f, 0.2f }, { 0.2f, 0.5f, 1 }, { 1, 0.02f, 0.02f } }; int x, y, c, bad = 0, over = 0, low = 0, wrong = 0; float worst = 0, v = 0, top = 0; ID3D11Texture2D *col; ID3D11ShaderResourceView *cs = NULL; ID3D11Resource *r;
+    for (y = 0; y < W; y++) for (v = 0.004f, x = 0; x < W; x++, v *= 1.149f) for (c = 0; c < 4; c++) t_h[(y * W + x) * 4 + c] = tohalf(c == 3 ? 1 : v * tint[y / 16][c]);   /* 0.004 .. 25 */
+    col = mktex(W, W, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_USAGE_DEFAULT, t_h, W * 8); ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)col, NULL, &cs);
+    g_dl.nw = g_dl.nh = W; T(out_make(D, W, W, DXGI_FORMAT_R16G16B16A16_FLOAT)); r = hdr_fold(D, C, cs, W, W); T(r != NULL && r == (ID3D11Resource *)g_dl.fin); if (!r) return;
+    readback(r, t_f, W * 8); ID3D11DeviceContext_CopyResource(C, (ID3D11Resource *)g_dl.out, r);   /* a DLSS that changes nothing */
+    g_cfg.sharpness = 0; r = sharpen(D, C, 1); T(r == (ID3D11Resource *)g_dl.shp); readback(r, t_u, W * 8);
+    for (y = 0; y < W; y++) for (x = 0; x < W; x++) for (c = 0; c < 3; c++) {
+        float a = half(t_h[(y * W + x) * 4 + c]), f = half(t_f[(y * W + x) * 4 + c]), u = half(t_u[(y * W + x) * 4 + c]), m = half(t_h[(y * W + x) * 4 + (y / 16 == 2 ? 2 : 0)]), d = u > a ? u - a : a - u;
+        if (f >= 1) over++; if (m < 0.85f && (f > a * 0.701f + 0.0001f || f < a * 0.699f - 0.0001f)) low++; if (a > 0.01f && d / a > worst) worst = d / a; if (d > a * 0.02f + 0.0005f) bad++; if (a > top) top = a;
+        if (x && c == 0 && half(t_u[(y * W + x - 1) * 4]) > u) wrong++;
+    }
+    T(over == 0); T(low == 0); T(bad == 0); T(wrong == 0); T(top > 20);
+    t_out("note  gpu: HDR there and back, brightest "); t_num((int)top); t_out(", largest difference "); t_num((int)(worst * 10000)); t_out(" / 10000\n");
+    /* a sharp edge between 0.5 and 12: the sharpened sides stay between them */
+    for (y = 0; y < W; y++) for (x = 0; x < W; x++) for (c = 0; c < 4; c++) t_h[(y * W + x) * 4 + c] = tohalf(c == 3 ? 1 : x < 32 ? 0.5f : 12.0f);
+    ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)col, 0, NULL, t_h, W * 8, 0); r = hdr_fold(D, C, cs, W, W); ID3D11DeviceContext_CopyResource(C, (ID3D11Resource *)g_dl.out, r);
+    g_cfg.sharpness = 0.9f; readback(sharpen(D, C, 1), t_u, W * 8); for (bad = 0, x = 0; x < W * W * 4; x++) if ((x & 3) != 3) { v = half(t_u[x]); if (v < 0 || v > 20) bad++; }
+    T(bad == 0); T(half(t_u[(30 * W + 10) * 4]) < 0.51f && half(t_u[(30 * W + 10) * 4]) > 0.49f); T(half(t_u[(30 * W + 50) * 4]) > 11.8f && half(t_u[(30 * W + 50) * 4]) < 12.2f);
+    t_out("note  gpu: HDR edge 0.50|12.0 sharpened to "); t_num((int)(half(t_u[(30 * W + 31) * 4]) * 100)); t_out("|"); t_num((int)(half(t_u[(30 * W + 32) * 4]) * 100)); t_out(" / 100\n");
+    g_cfg.sharpness = 0; ID3D11DeviceContext_ClearState(C); dl_release_feature(); T(g_dl.fin == NULL && g_dl.finrtv == NULL); REL(cs); REL(col);
+}
 static BYTE enc(float v) { float a = v < 0 ? -v : v, s = 0.1f; int i; if (a == 0) return 127; for (i = 0; i < 12; i++) s = (s + a / s) * 0.5f; s *= 0.5f * 255.0f; return (BYTE)(127.0f + (v < 0 ? -s : s) + 0.5f); }
 static float t_z[W * W]; static BYTE t_v[W * W * 2]; static unsigned short t_o[W * W * 2];
 static void box(int x0, int x1, int y0, int y1, float metres, float vx, float vy) { int x, y; for (y = y0; y < y1; y++) for (x = x0; x < x1; x++) { t_z[y * W + x] = 0.25f / metres; t_v[(y * W + x) * 2] = enc(vx); t_v[(y * W + x) * 2 + 1] = enc(vy); } }
@@ -120,13 +147,28 @@ static void test_samplers(void)   /* the mip bias: pixel stage, scene target wit
     g_sc_bias = 0; ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vh, NULL); T(bound(0) == a);   /* DLSS off */
     ID3D11DeviceContext_ClearState(C); REL(vl); REL(vh); REL(dv); REL(lo); REL(hi); REL(z); REL(a); REL(b); g_wh_base = old;
 }
+static void test_table(void)   /* after test_samplers: the context is hooked */
+{
+    static void *plain[160]; void **ours = *(void ***)C, **theirs; BYTE *code = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); ID3D11SamplerState *a = NULL, *s = NULL; D3D11_SAMPLER_DESC d; int i, n = g_ctxh_n; static void *tab[160]; void *p;
+    memset(&d, 0, sizeof d); d.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; d.AddressU = d.AddressV = d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; d.MaxLOD = 1000; d.MaxAnisotropy = 1; d.ComparisonFunc = D3D11_COMPARISON_NEVER; ID3D11Device_CreateSamplerState(D, &d, &a);
+    for (i = 0; i < 115; i++) { p = &ours[i]; code[i * 16] = 0x48; code[i * 16 + 1] = 0xb8; memcpy(code + i * 16 + 2, &p, 8); code[i * 16 + 10] = 0xff; code[i * 16 + 11] = 0x20; tab[i] = code + i * 16; plain[i] = ours[i]; }   /* mov rax, &ours[i]; jmp [rax] */
+    theirs = tab; *(void ***)C = theirs; hook_ctx(C);
+    T(g_vt_over == theirs && g_vt_under == ours); T(theirs[33] == code + 33 * 16 && theirs[10] == code + 10 * 16); T(g_ctxh_n == n); T(ctxh_find(C) == 0);
+    ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); ID3D11DeviceContext_PSGetSamplers(C, 0, 1, &s); T(s == a); REL(s);   /* an endless loop would end here */
+    ID3D11DeviceContext_OMSetRenderTargets(C, 0, NULL, NULL);
+    { DWORD o; VirtualProtect(&ours[33], 8, PAGE_READWRITE, &o); ours[33] = (void *)g_ctxh[0].omrt; VirtualProtect(&ours[33], 8, o, &o); } hook_ctx(C); T(ours[33] == (void *)my_OMSetRT);                                   /* the runtime put its own back: repaired behind their table */
+    *(void ***)C = ours; hook_ctx(C); T(g_ctxh_n == n);
+    for (i = 0; i < 6; i++) { static const int ix[6] = { 10, 26, 32, 61, 65, 70 }; plain[ix[i]] = (void *)g_ctxh[0].ss[i]; } plain[33] = (void *)g_ctxh[0].omrt; plain[34] = (void *)g_ctxh[0].omrtuav; plain[36] = (void *)g_ctxh[0].omds;
+    *(void ***)C = plain; hook_ctx(C); T(plain[33] == (void *)my_OMSetRT && g_ctxh_n == n + 1 && g_reach == NULL);          /* one that goes past us: hooked as before */
+    ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); *(void ***)C = ours; ID3D11DeviceContext_ClearState(C); REL(a);
+}
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen(); test_info(); test_motion(); test_samplers();
+    test_sharpen(); test_hdr(); test_info(); test_motion(); test_samplers(); test_table();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }

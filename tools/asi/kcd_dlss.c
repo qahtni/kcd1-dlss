@@ -985,6 +985,7 @@ static struct {
     ID3D11Device *dev;
     NGX_Handle *feature; NGX_Parameter *params;
     ID3D11Texture2D *out, *mv, *col, *shp; ID3D11ShaderResourceView *outsrv; ID3D11RenderTargetView *shprtv;   /* shp: the sharpened output */
+    ID3D11Texture2D *fin; ID3D11RenderTargetView *finrtv; int hdr;   /* HDR: the colour DLSS reads, squeezed into 0..1 */
     ID3D11ShaderResourceView *colsrv;   /* col: DLAA's copy of the back buffer (the back buffer itself cannot be read) */
     UINT rw, rh, nw, nh; DXGI_FORMAT out_fmt;
     int quality, phases, phase, reset, hold;
@@ -1177,7 +1178,7 @@ static void dl_release_feature(void)
 {
     dm_native_free();
     if (g_dl.feature) { g_ngx.ReleaseFeature(g_dl.feature); g_dl.feature = NULL; }
-    REL(g_dl.shp); REL(g_dl.shprtv); REL(g_dl.outsrv); g_dl.shp_failed = 0;
+    REL(g_dl.shp); REL(g_dl.shprtv); REL(g_dl.outsrv); g_dl.shp_failed = 0; REL(g_dl.finrtv); REL(g_dl.fin);
     REL(g_dl.out); REL(g_dl.mv); REL(g_dl.colsrv); REL(g_dl.col);
 }
 
@@ -1249,11 +1250,28 @@ static void dl_retire(ID3D11Device *dev, ID3D11DeviceContext *ctx)
     if (g_dl.feature) { dev_check(dev, "after the GPU wait, before ReleaseFeature"); }
     dl_release_feature(); hold_age(1); dev_check(dev, "after ReleaseFeature");
 }
+static int out_make(ID3D11Device *dev, UINT nw, UINT nh, DXGI_FORMAT fmt)
+{
+    D3D11_TEXTURE2D_DESC d; HRESULT hr; memset(&d, 0, sizeof d);
+    d.Width = nw; d.Height = nh; d.MipLevels = 1; d.ArraySize = 1; d.Format = uav_format(fmt); d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    hr = ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_dl.out);
+    if (SUCCEEDED(hr) && g_dl.out) { g_dl.out_fmt = fmt; return 1; }
+    LOG(log_s("dlss: output texture (format "); log_u(d.Format); log_s(") failed: hr "); log_x((ULONG_PTR)(DWORD)hr));
+    g_dl.out = NULL; dl_release_feature(); dl_stop("no memory for the output texture"); return 0;
+}
 static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, UINT rh, UINT nw, UINT nh, DXGI_FORMAT fmt)
 {
     D3D11_TEXTURE2D_DESC d; D3D11_SUBRESOURCE_DATA init; void *zero; NGX_Result r; float ratio; HRESULT hr;
     static const char *qname[] = { "Performance", "Balanced", "Quality", "UltraPerformance", "UltraQuality", "DLAA" };
-    if (!g_dl_stale && g_dl.feature && g_dl.dev == dev && g_dl.rw == rw && g_dl.rh == rh && g_dl.nw == nw && g_dl.nh == nh && g_dl.out_fmt == fmt) return 1;
+    if (!g_dl_stale && g_dl.feature && g_dl.dev == dev && g_dl.rw == rw && g_dl.rh == rh && g_dl.nw == nw && g_dl.nh == nh) {
+        static int said;
+        if (g_dl.out_fmt == fmt) return 1;
+        /* only the format is another one: HDR went on or off, or a loading screen between two HDR pictures. DLSS itself stays */
+        hold_input((ID3D11Resource *)g_dl.out); REL(g_dl.shp); REL(g_dl.shprtv); REL(g_dl.outsrv); REL(g_dl.out); g_dl.reset = 1;
+        if (said < 8) { said++; LOG(log_s("dlss: the picture is now format "); log_u(fmt); log_s(fmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? " (HDR)" : "")); }
+        return out_make(dev, nw, nh, fmt);
+    }
     if (g_dl.dev == dev) dl_retire(dev, ctx);
     else { dl_release_feature(); hold_age(1); g_dl_stale = 0; }   /* another device: the old one is not drawing any more */
     if (g_ngx.dev != dev || !g_ngx.inited) {
@@ -1282,11 +1300,7 @@ static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, 
         log_s(", flags "); log_x(DLSS_FLAGS); log_s(": result "); log_x(r));
     if (r != NGX_OK) { HRESULT rr = ID3D11Device_GetDeviceRemovedReason(dev); if (rr != S_OK) LOG(log_s("dlss: the graphics device is lost, reason "); log_x((ULONG_PTR)(DWORD)rr)); }
     if (r != NGX_OK || !g_dl.feature) { g_dl.feature = NULL; dl_stop("DLSS could not be created (CreateFeature, result above)"); return 0; }
-    memset(&d, 0, sizeof d);
-    d.Width = nw; d.Height = nh; d.MipLevels = 1; d.ArraySize = 1; d.Format = uav_format(fmt); d.SampleDesc.Count = 1;
-    d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    hr = ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_dl.out);
-    if (FAILED(hr) || !g_dl.out) { LOG(log_s("dlss: output texture (format "); log_u(d.Format); log_s(") failed: hr "); log_x((ULONG_PTR)(DWORD)hr); ); g_dl.out = NULL; dl_release_feature(); dl_stop("no memory for the output texture"); return 0; }
+    if (!out_make(dev, nw, nh, fmt)) return 0;
     zero = VirtualAlloc(NULL, (SIZE_T)rw * rh * 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);   /* zero-filled */
     memset(&d, 0, sizeof d);
     d.Width = rw; d.Height = rh; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R16G16_FLOAT; d.SampleDesc.Count = 1;
@@ -1295,7 +1309,7 @@ static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, 
     hr = ID3D11Device_CreateTexture2D(dev, &d, zero ? &init : NULL, &g_dl.mv);
     if (zero) VirtualFree(zero, 0, MEM_RELEASE);
     if (FAILED(hr) || !g_dl.mv) { LOG(log_s("dlss: motion-vector texture failed: hr "); log_x((ULONG_PTR)(DWORD)hr); ); g_dl.mv = NULL; dl_release_feature(); dl_stop("no memory for the motion-vector texture"); return 0; }
-    g_dl.dev = dev; g_dl.rw = rw; g_dl.rh = rh; g_dl.nw = nw; g_dl.nh = nh; g_dl.out_fmt = fmt;
+    g_dl.dev = dev; g_dl.rw = rw; g_dl.rh = rh; g_dl.nw = nw; g_dl.nh = nh;
     g_dl.phases = (int)(8.0f * ((float)nw / (float)rw) * ((float)nh / (float)rh));
     if (g_dl.phases < 8) g_dl.phases = 8;
     if (g_dl.phases > 64) g_dl.phases = 64;
@@ -1800,9 +1814,16 @@ static void probe_frame(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Shade
 /* ---- Sharpening (1.2.0) ----
  * NVIDIA took the sharpening out of DLSS (the Sharpness value does nothing since 2.5.1), so the plugin does it: AMD's RCAS (FidelityFX
  * FSR 1, MIT licence) on the upscaled picture, before the game draws its UI. RCAS sharpens less where there is already a strong edge, so
- * it makes no halos. It works on display values, which is what this picture has. k = strength 0..1. */
+ * it makes no halos. It works on display values, which is what this picture has. k = strength 0..1.
+ * HDR (with the KCDHDR plugin): the picture is still sRGB-encoded with 1 = paper white, but highlights go on above it, to 10 and more. DLSS
+ * without its HDR mode and RCAS want 0..1. fold() squeezes the colour before DLSS: everything up to 0.86 only gets the factor 0.7 (so DLSS sees the
+ * picture it knows), highlights go smoothly into the rest, white at 0.68; unfold() after the sharpening is the exact way back. The strongest
+ * channel decides, so colours keep their tint. DLSS's own HDR mode wants linear light and would give sun-lit edges a far bigger weight. */
 static const char SHARP_HLSL[] =
-"cbuffer C : register(b0) { float k; float3 pad; };\n"
+"cbuffer C : register(b0) { float k; float hdr; float2 pad; };\n"
+"float mx3(float3 c) { return max(c.r, max(c.g, c.b)); }\n"
+"float3 fold(float3 c) { c = max(c, 0); float m = mx3(c), t = (m * 0.7 - 0.6) / 0.4; return c * (t > 0 ? (0.6 + 0.4 * t / (1 + t)) / m : 0.7); }\n"
+"float3 unfold(float3 c) { c = max(c, 0); float y = mx3(c), u = (min(y, 0.992) - 0.6) / 0.4; return c * (u > 0 ? (0.6 + 0.4 * u / (1 - u)) / (0.7 * y) : 1 / 0.7); }\n"
 "Texture2D<float4> t : register(t0);\n"
 "float4 vs(uint id : SV_VertexID) : SV_Position { float2 u = float2((id << 1) & 2, id & 2); return float4(u * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
 "float l(float3 c) { return c.g + 0.5 * (c.r + c.b); }\n"
@@ -1817,43 +1838,39 @@ static const char SHARP_HLSL[] =
 "  float bl = l(b), dl = l(d), fl = l(f), hl = l(h), el = l(e);\n"          /* single noisy pixels (film grain, DLSS leftovers) get half of it */
 "  float r = max(max(max(bl, dl), max(fl, hl)), el) - min(min(min(bl, dl), min(fl, hl)), el);\n"
 "  lobe *= 1 - 0.5 * saturate(abs(0.25 * (bl + dl + fl + hl) - el) / max(r, 1e-4));\n"
-"  return float4((lobe * (b + d + f + h) + e) / (4 * lobe + 1), c.a);\n"
-"}\n";
-static struct { ID3D11Device *dev; ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11Buffer *cb; int failed; } g_sh;
+"  e = (lobe * (b + d + f + h) + e) / (4 * lobe + 1);\n"
+"  return float4(hdr > 0 ? unfold(e) : e, c.a);\n"
+"}\n"
+"float4 psf(float4 pos : SV_Position) : SV_Target { float4 c = t.Load(int3(pos.xy, 0)); return float4(fold(c.rgb), c.a); }\n";
+static struct { ID3D11Device *dev; ID3D11VertexShader *vs; ID3D11PixelShader *ps, *fold; ID3D11Buffer *cb; int failed; } g_sh;
 static int sharp_init(ID3D11Device *dev)
 {
-    HMODULE dc; PFN_D3DCompile compile; ID3D10Blob *v = NULL, *p = NULL, *err = NULL; D3D11_BUFFER_DESC bd; const char *at = "D3DCompile";
+    HMODULE dc; PFN_D3DCompile compile; ID3D10Blob *v = NULL, *p = NULL, *f = NULL, *err = NULL; D3D11_BUFFER_DESC bd; const char *at = "D3DCompile";
     if (g_sh.dev == dev && (g_sh.ps || g_sh.failed)) return !g_sh.failed;
-    REL(g_sh.vs); REL(g_sh.ps); REL(g_sh.cb); g_sh.dev = dev; g_sh.failed = 1;
+    REL(g_sh.vs); REL(g_sh.ps); REL(g_sh.fold); REL(g_sh.cb); g_sh.dev = dev; g_sh.failed = 1;
     dc = GetModuleHandleW(L"d3dcompiler_47.dll"); if (!dc) dc = LoadLibraryW(L"d3dcompiler_47.dll");
     compile = dc ? (PFN_D3DCompile)(void *)GetProcAddress(dc, "D3DCompile") : NULL;
     memset(&bd, 0, sizeof bd); bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (compile && SUCCEEDED(compile(SHARP_HLSL, sizeof SHARP_HLSL - 1, "kcd_dlss_sharp", NULL, NULL, "vs", "vs_5_0", (1 << 15), 0, &v, &err)) && v
-        && SUCCEEDED(compile(SHARP_HLSL, sizeof SHARP_HLSL - 1, "kcd_dlss_sharp", NULL, NULL, "ps", "ps_5_0", (1 << 15), 0, &p, &err)) && p) {
+        && SUCCEEDED(compile(SHARP_HLSL, sizeof SHARP_HLSL - 1, "kcd_dlss_sharp", NULL, NULL, "ps", "ps_5_0", (1 << 15), 0, &p, &err)) && p
+        && SUCCEEDED(compile(SHARP_HLSL, sizeof SHARP_HLSL - 1, "kcd_dlss_fold", NULL, NULL, "psf", "ps_5_0", (1 << 15), 0, &f, &err)) && f) {
         at = "create";
         if (SUCCEEDED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(v), ID3D10Blob_GetBufferSize(v), NULL, &g_sh.vs))
             && SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_sh.cb))
+            && SUCCEEDED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(f), ID3D10Blob_GetBufferSize(f), NULL, &g_sh.fold))
             && SUCCEEDED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(p), ID3D10Blob_GetBufferSize(p), NULL, &g_sh.ps))) g_sh.failed = 0;
     }
     LOG(log_s(g_sh.failed ? "sharpen: shader failed at " : "sharpen: shader ready"); if (g_sh.failed) { log_s(at); if (err) { log_s(": "); log_s((const char *)ID3D10Blob_GetBufferPointer(err)); } });
-    REL(v); REL(p); REL(err);
+    REL(v); REL(p); REL(f); REL(err);
     return !g_sh.failed;
 }
-/* the picture to show: DLSS's output, or the sharpened copy of it. Called inside the saved-state window. */
-static ID3D11Resource *sharpen(ID3D11Device *dev, ID3D11DeviceContext *ctx)
+static void sharp_pass(ID3D11DeviceContext *ctx, ID3D11PixelShader *ps, ID3D11ShaderResourceView *from, ID3D11RenderTargetView *to, UINT w, UINT h, float strength, int hdr)
 {
-    D3D11_VIEWPORT vp; D3D11_TEXTURE2D_DESC d; ID3D11RenderTargetView *rt[1]; ID3D11ShaderResourceView *sr[1]; ID3D11Buffer *cb[1]; float k[4] = { 0, 0, 0, 0 };
-    ID3D11Resource *plain = (ID3D11Resource *)g_dl.out;
-    if (!(g_cfg.sharpness > 0) || g_dl.shp_failed || !sharp_init(dev)) return plain;
-    if (!g_dl.shp) {
-        ID3D11Texture2D_GetDesc(g_dl.out, &d); d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_dl.shp)) || FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_dl.shp, NULL, &g_dl.shprtv))
-            || FAILED(ID3D11Device_CreateShaderResourceView(dev, plain, NULL, &g_dl.outsrv))) { REL(g_dl.shp); REL(g_dl.shprtv); REL(g_dl.outsrv); g_dl.shp_failed = 1; dl_fail("sharpen: texture failed, no sharpening"); return plain; }
-    }
-    k[0] = g_cfg.sharpness > 1 ? 1 : g_cfg.sharpness;
+    D3D11_VIEWPORT vp; ID3D11RenderTargetView *rt[1]; ID3D11ShaderResourceView *sr[1]; ID3D11Buffer *cb[1]; float k[4] = { 0, 0, 0, 0 };
+    k[0] = strength > 1 ? 1 : strength; k[1] = hdr ? 1.0f : 0.0f;
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_sh.cb, 0, NULL, k, 0, 0);
-    vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)g_dl.nw; vp.Height = (float)g_dl.nh; vp.MinDepth = 0; vp.MaxDepth = 1;
-    rt[0] = g_dl.shprtv; sr[0] = g_dl.outsrv; cb[0] = g_sh.cb;
+    vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)w; vp.Height = (float)h; vp.MinDepth = 0; vp.MaxDepth = 1;
+    rt[0] = to; sr[0] = from; cb[0] = g_sh.cb;
     { static ID3D11UnorderedAccessView *const none[8]; ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 8, none, NULL); }   /* an upscaler may leave its output bound there: it could not be read then */
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, rt, NULL);
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
@@ -1866,12 +1883,40 @@ static ID3D11Resource *sharpen(ID3D11Device *dev, ID3D11DeviceContext *ctx)
     ID3D11DeviceContext_GSSetShader(ctx, NULL, NULL, 0);
     ID3D11DeviceContext_HSSetShader(ctx, NULL, NULL, 0);
     ID3D11DeviceContext_DSSetShader(ctx, NULL, NULL, 0);
-    ID3D11DeviceContext_PSSetShader(ctx, g_sh.ps, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, ps, NULL, 0);
     ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, cb);
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, sr);
     ID3D11DeviceContext_Draw(ctx, 3, 0);
     sr[0] = NULL; ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, sr);
     rt[0] = NULL; ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, rt, NULL);
+}
+static int sharp_ready(ID3D11Device *dev)   /* shaders and the texture for the finished picture */
+{
+    D3D11_TEXTURE2D_DESC d;
+    if (g_dl.shp_failed || !sharp_init(dev)) return 0;
+    if (g_dl.shp) return 1;
+    ID3D11Texture2D_GetDesc(g_dl.out, &d); d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_dl.shp)) && SUCCEEDED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_dl.shp, NULL, &g_dl.shprtv))
+        && SUCCEEDED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)g_dl.out, NULL, &g_dl.outsrv))) return 1;
+    REL(g_dl.shp); REL(g_dl.shprtv); REL(g_dl.outsrv); g_dl.shp_failed = 1; dl_fail("sharpen: texture failed, no sharpening"); return 0;
+}
+/* HDR: DLSS's colour input, folded. NULL = cannot (then DLSS gets the picture as it is and cuts the highlights) */
+static ID3D11Resource *hdr_fold(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *col, UINT w, UINT h)
+{
+    if (!col || !sharp_ready(dev)) return NULL;
+    if (!g_dl.fin) {
+        D3D11_TEXTURE2D_DESC d; memset(&d, 0, sizeof d);
+        d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_dl.fin)) || FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_dl.fin, NULL, &g_dl.finrtv))) { REL(g_dl.fin); REL(g_dl.finrtv); dl_fail("HDR: texture failed"); return NULL; }
+    }
+    sharp_pass(ctx, g_sh.fold, col, g_dl.finrtv, w, h, 0, 1);
+    return (ID3D11Resource *)g_dl.fin;
+}
+/* the picture to show: DLSS's output, or the sharpened (HDR: also unfolded) copy of it. Called inside the saved-state window. */
+static ID3D11Resource *sharpen(ID3D11Device *dev, ID3D11DeviceContext *ctx, int hdr)
+{
+    if ((!(g_cfg.sharpness > 0) && !hdr) || !sharp_ready(dev)) return (ID3D11Resource *)g_dl.out;
+    sharp_pass(ctx, g_sh.ps, g_dl.outsrv, g_dl.shprtv, g_dl.nw, g_dl.nh, g_cfg.sharpness > 0 ? g_cfg.sharpness : 0, hdr);
     return (ID3D11Resource *)g_dl.shp;
 }
 
@@ -2354,12 +2399,28 @@ static void dm_native(BYTE *self)
     REL(res); REL(dsrv); REL(c); REL(dev);
 }
 #include "fg.h"   /* 1.1.0: frame generation */
+/* The KCDHDR plugin draws the picture after the tone map into 16-bit twins of the game's 8-bit textures and puts them in place when the game binds
+ * the originals. What the game would get when it binds res: res itself, or its twin. Takes over the reference. */
+static ID3D11Resource *bound_as(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Resource *res)
+{
+    static HMODULE hdr; ID3D11RenderTargetView *v = NULL, *was[8], *now = NULL; ID3D11DepthStencilView *ds = NULL; ID3D11Resource *twin = NULL; int i;
+    if (!hdr && !(hdr = GetModuleHandleW(L"KCDHDR.asi"))) return res;
+    if (FAILED(ID3D11Device_CreateRenderTargetView(dev, res, NULL, &v))) return res;
+    ID3D11DeviceContext_OMGetRenderTargets(ctx, 8, was, &ds);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &v, NULL); ID3D11DeviceContext_OMGetRenderTargets(ctx, 1, &now, NULL);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 8, was, ds);
+    if (now) { ID3D11RenderTargetView_GetResource(now, &twin); ID3D11RenderTargetView_Release(now); }
+    for (i = 0; i < 8; i++) REL(was[i]);
+    REL(ds); ID3D11RenderTargetView_Release(v);
+    if (!twin) return res;
+    ID3D11Resource_Release(res); return twin;
+}
 static void dlss_frame(BYTE *self)
 {
     int dlaa = g_cfg.mode == MODE_DLAA;
     ID3D11ShaderResourceView *dsrv, *csrv = NULL; ID3D11RenderTargetView *rtv = NULL;
     ID3D11Resource *out_res = NULL, *col_res = NULL, *dep_res = NULL, *shown = NULL; ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL;
-    D3D11_TEXTURE2D_DESC od, cd, dd; CtxState st; NGX_Result r; float dsx, dsy, sx, sy;
+    D3D11_TEXTURE2D_DESC od, cd, dd; CtxState st; NGX_Result r; float dsx, dsy, sx, sy; int hdr = 0;
     UINT rw = *(UINT *)(self + R_RENDER_W), rh = *(UINT *)(self + R_RENDER_H), nw = *(UINT *)(self + R_NATIVE_W), nh = *(UINT *)(self + R_NATIVE_H);
     dsrv = depth_view();
     if (!dsrv) { dl_fail("hardware depth view not found"); return; }
@@ -2378,7 +2439,7 @@ static void dlss_frame(BYTE *self)
     if (dlaa) {
         ID3D11Resource *bb = back_buffer(self); static int said;
         if (bb && bb != out_res && said < 3) { said++; LOG(log_s("dlaa: the bound target is not the back buffer, using the back buffer")); }
-        if (bb) { REL(out_res); out_res = bb; }
+        if (bb) { REL(out_res); out_res = bound_as(dev, ctx, bb); }
         REL(csrv);
         if (out_res && dlaa_input(dev, ctx, out_res)) { csrv = g_dl.colsrv; ID3D11ShaderResourceView_AddRef(csrv); }
     }
@@ -2429,6 +2490,9 @@ static void dlss_frame(BYTE *self)
             p_set_u(p, "DLSS.Render.Subrect.Dimensions.Width", rw); p_set_u(p, "DLSS.Render.Subrect.Dimensions.Height", rh);
             p_set_f(p, "DLSS.Exposure.Scale", 1.0f); p_set_f(p, "DLSS.Pre.Exposure", 1.0f);
             ctx_save(ctx, &st);
+            hdr = uav_format(cd.Format) == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            if (hdr) { ID3D11Resource *f = hdr_fold(dev, ctx, csrv, rw, rh); if (f) p_set_res(p, "Color", f); else hdr = 0; }
+            g_dl.hdr = hdr;
             { float vpc[16], vpp[16], M[16]; UINT vw = 0, vh = 0; ID3D11ShaderResourceView *vsrv = g_cfg.objectmv ? velocity_view(&vw, &vh) : NULL;
               if (vsrv && (vw != rw || vh != rh) && g_dl.frames < 2) LOG(log_s("velocity: buffer "); log_u(vw); log_s("x"); log_u(vh); log_s(" differs from the render size: sampled by uv"));
               if (g_dl.frames < 2) LOG(log_s("dlss: object motion vectors "); log_s(vsrv ? "on" : "off (no velocity view)"));
@@ -2452,7 +2516,7 @@ static void dlss_frame(BYTE *self)
             if (r == NGX_OK) probe_frame(dev, ctx, csrv, col_res, &cd);
             if (r == NGX_OK && g_dump_req) dump_frame(dev, ctx, col_res, &cd);
             if (DBG && r == NGX_OK) jt_frame(dev, ctx, self, col_res, &cd);
-            if (r == NGX_OK) { g_dl_good = 1; shown = sharpen(dev, ctx); fg_frame(ctx, shown, dsrv, rw, rh, nw, nh); }
+            if (r == NGX_OK) { g_dl_good = 1; shown = sharpen(dev, ctx, hdr); fg_frame(ctx, shown, dsrv, rw, rh, nw, nh); }
             ctx_restore(ctx, &st);
             if (r == NGX_OK) {
                 ID3D11DeviceContext_CopyResource(ctx, out_res, shown);
@@ -3361,7 +3425,8 @@ typedef void (STDMETHODCALLTYPE *PFN_OMSetRTUAV)(ID3D11DeviceContext *, UINT, ID
  * context did nothing for the renderer's context (fresh-install test run058). */
 #define CTXH_MAX 12
 static struct { void **vt; PFN_SetSamplers ss[6]; PFN_OMSetRT omrt; PFN_OMSetRTUAV omrtuav; void (STDMETHODCALLTYPE *omds)(ID3D11DeviceContext *, ID3D11DepthStencilState *, UINT); } g_ctxh[CTXH_MAX]; static int g_ctxh_n;
-static int ctxh_find(ID3D11DeviceContext *c) { void **vt = *(void ***)c; int i; for (i = 0; i < g_ctxh_n; i++) if (g_ctxh[i].vt == vt) return i; return 0; }
+static void **g_vt_over, **g_vt_under; static ID3D11DeviceContext *g_reach;   /* see hook_ctx */
+static int ctxh_find(ID3D11DeviceContext *c) { void **vt = *(void ***)c; int i; if (vt == g_vt_over) vt = g_vt_under; for (i = 0; i < g_ctxh_n; i++) if (g_ctxh[i].vt == vt) return i; return 0; }
 
 static ID3D11SamplerState *sc_get(ID3D11DeviceContext *ctx, ID3D11SamplerState *s, float bias)
 {
@@ -3400,6 +3465,7 @@ static ID3D11SamplerState *sc_pick(ID3D11DeviceContext *ctx, ID3D11SamplerState 
 static void sc_set(int stage, ID3D11DeviceContext *ctx, UINT start, UINT n, ID3D11SamplerState *const *pp)
 {
     ID3D11SamplerState *sub[16]; UINT i; int h = ctxh_find(ctx);
+    if (!n && g_reach == ctx) { g_reach = NULL; return; }
     if (g_sc_raw || !pp || n == 0 || n > 16 || (stage != 0 && !SC_WIDE)) { g_ctxh[h].ss[stage](ctx, start, n, pp); return; }
     EnterCriticalSection(&g_sc_cs);
     for (i = 0; i < n; i++) sub[i] = sc_pick(ctx, pp[i]);
@@ -3471,17 +3537,14 @@ static int vt_replace(ID3D11DeviceContext *ctx, void **own)
     return !bad;
 }
 #define CTXH_N 9
-static void hook_ctx(ID3D11DeviceContext *ctx)
+static void hook_vt(ID3D11DeviceContext *ctx, void **vt)
 {
     /* the nine entries we take: 6 x SetSamplers, OMSetRenderTargets, OMSetRenderTargetsAndUnorderedAccessViews, OMSetDepthStencilState */
     static const int idx[CTXH_N] = { 10, 26, 32, 61, 65, 70, 33, 34, 36 };
     void *const mine[CTXH_N] = { (void *)my_PSSetSamplers, (void *)my_VSSetSamplers, (void *)my_GSSetSamplers, (void *)my_HSSetSamplers, (void *)my_DSSetSamplers, (void *)my_CSSetSamplers,
                                  (void *)my_OMSetRT, (void *)my_OMSetRTUAV, (void *)my_OMSetDS };
     static int rehooks[CTXH_MAX], limited[CTXH_MAX], logs[CTXH_MAX], foreign[CTXH_MAX]; static DWORD win_t0[CTXH_MAX];
-    void **vt, **save[CTXH_N]; DWORD old, tmp; int i, slot, rehook, lost = 0;
-    if (!ctx) return;
-    vt = *(void ***)ctx;
-    if (!vt) return;
+    void **save[CTXH_N]; DWORD old, tmp; int i, slot, rehook, lost = 0;
     for (slot = 0; slot < g_ctxh_n; slot++) if (g_ctxh[slot].vt == vt) break;
     if (slot >= CTXH_MAX) return;
     rehook = slot < g_ctxh_n;
@@ -3533,6 +3596,28 @@ static void hook_ctx(ID3D11DeviceContext *ctx)
     if (!rehook) LOG(log_s("sampler cache: context vtable "); log_x((ULONG_PTR)vt); log_s(" hooked (#"); log_i(slot + 1); log_s(", 6 SetSamplers stages + OMSetRenderTargets): mip bias applied at bind time"));
 }
 
+/* Another plugin (KCDHDR) can give the context object a table of its own whose functions call on through the table we have hooked. Hooking that one too
+ * would make an endless loop: ours -> theirs -> ours -> ... So a new table on a context we know is asked first: a call that does nothing goes
+ * in; when it comes out in our function, we are behind that table already and go on looking after the old one. */
+static void hook_ctx(ID3D11DeviceContext *ctx)
+{
+    static ID3D11DeviceContext *own; static void **own_vt, **asked; void **vt;
+    if (!ctx || !(vt = *(void ***)ctx)) return;
+    if (ctx != own) { own = ctx; own_vt = vt; asked = NULL; }
+    if (vt != own_vt) {
+        if (vt != asked) {
+            asked = vt; hook_vt(ctx, own_vt);   /* all nine have to be in place for the question */
+            g_reach = ctx; ID3D11DeviceContext_PSSetSamplers(ctx, 0, 0, NULL);
+            if (!g_reach) { g_vt_under = own_vt; g_vt_over = vt; }
+            LOG(log_s("sampler cache: the context got another table "); log_x((ULONG_PTR)vt); log_s(", OMSetRenderTargets there: "); log_mod((ULONG_PTR)vt[33]); log_s(g_reach ? ": it does not lead to our functions, hooked as well" : ": it leads to our functions, left alone"));
+            g_reach = NULL;
+        }
+        if (vt == g_vt_over) vt = own_vt;
+    }
+    hook_vt(ctx, vt);
+    if (vt == own_vt && *(void ***)ctx != g_vt_over) own_vt = *(void ***)ctx;   /* Mac: a copy may be in place now */
+}
+
 #include "mac_dcs.h"   /* a function DXMT before 0.81 lacks and the Steam overlay needs */
 
 /* DLSS does not run in this frame: no mip bias, and the last jitter offset must not stay in the picture (the game's own zeroing is patched out) */
@@ -3575,6 +3660,7 @@ static void info_text(void)
         if (r) { in_s(0, "  "); in_u(0, *(UINT *)(r + R_RENDER_W)); in_s(0, "x"); in_u(0, *(UINT *)(r + R_RENDER_H)); in_s(0, " -> "); in_u(0, *(UINT *)(r + R_NATIVE_W)); in_s(0, "x"); in_u(0, *(UINT *)(r + R_NATIVE_H)); }
         p = preset_value(g_dl.quality); m[0] = p ? (char)('A' + p - 1) : 0;
         in_s(0, g_mac ? "  MetalFX" : g_cfg.ngxdll[0] ? "  OptiScaler" : p ? "  model " : "  default model"); if (!g_mac && !g_cfg.ngxdll[0]) in_s(0, m);
+        if (g_dl.hdr) in_s(0, "  HDR");
         if (g_cfg.sharpness > 0) { in_s(0, "  sharpening "); in_u(0, (unsigned)(g_cfg.sharpness * 100 + 0.5f)); in_s(0, "%"); }
     }
     in_u(1, (unsigned)g_in.fps); in_s(1, " fps");
@@ -4093,11 +4179,12 @@ static void hook_whgame(BYTE *base)
             if (orig->u1.Ordinal & IMAGE_ORDINAL_FLAG64) continue;
             ibn = (IMAGE_IMPORT_BY_NAME *)(base + orig->u1.AddressOfData);
             if (!streq((const char *)ibn->Name, "GetProcAddress")) continue;
-            if ((FARPROC)(void *)iat->u1.Function != real_gpa) {
+            if ((FARPROC)(void *)iat->u1.Function != real_gpa && (!mod_of((void *)iat->u1.Function) || GetProcAddress(mod_of((void *)iat->u1.Function), "KCDDLSS_OwnsSwapChain"))) {   /* a second copy of this plugin */
                 LOG(log_s("WHGame.dll's GetProcAddress import already points elsewhere ("); log_x((ULONG_PTR)iat->u1.Function); log_s("): nothing changed")); return;
             }
             if (!VirtualProtect(&iat->u1.Function, sizeof(ULONGLONG), PAGE_READWRITE, &old)) { LOGC(log_s("cannot write the import table: nothing changed")); return; }
-            g_real_gpa = (FARPROC (WINAPI *)(HMODULE, LPCSTR))(void *)real_gpa;
+            if ((FARPROC)(void *)iat->u1.Function != real_gpa) LOG(log_s("WHGame.dll's GetProcAddress import is in use by "); log_mod((ULONG_PTR)iat->u1.Function); log_s(": we go in front of it"));
+            g_real_gpa = (FARPROC (WINAPI *)(HMODULE, LPCSTR))(void *)iat->u1.Function;
             iat->u1.Function = (ULONGLONG)(ULONG_PTR)(void *)my_GetProcAddress;
             VirtualProtect(&iat->u1.Function, sizeof(ULONGLONG), old, &tmp);
             done = 1; g_hooked_base = base;
