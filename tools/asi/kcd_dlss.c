@@ -1304,12 +1304,14 @@ static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, 
  * milestone replaces the camera vector. All D3D state we touch is saved/restored around the pass. */
 static const char MV_HLSL[] =
 "#pragma pack_matrix(row_major)\n"
-"cbuffer C : register(b0) { float4x4 M; float2 size; float2 velSize; float useVel; float pad; float dil; float pad2; };\n"
+"cbuffer C : register(b0) { float4x4 M; float2 size; float2 velSize; float useVel; float pad; float dil; float nz; };\n"
 "Texture2D<float> depthTex : register(t0);\n"
 "Texture2D<float2> velTex : register(t1);\n"
 "struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
 "V vs(uint id : SV_VertexID) { V o; float2 t = float2((id << 1) & 2, id & 2); o.uv = t; o.pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
 "float2 dec(float2 e) { e = (e - 127.0 / 255.0) * 2.0; return e * e * (e > 0 ? float2(1, 1) : float2(-1, -1)); }\n"
+"float2 qe(float2 v) { return sqrt(abs(v)) * 0.016 + 0.0001; }\n"   /* rounding error of the game's 8-bit square-root code */
+"bool part(float2 a, float2 b) { float t = dot(a, b) / max(dot(b, b), 1e-12); return t > 0 && t < 1 && all(abs(a - t * b) <= qe(a) + t * qe(b)); }\n"   /* a is a fraction of b */
 "float2 ps(V i) : SV_Target {\n"
 "  float d = depthTex.Load(int3(i.pos.xy, 0));\n"
 "  float4 p = mul(float4(i.uv, d, 1), M);\n"
@@ -1317,11 +1319,19 @@ static const char MV_HLSL[] =
 "  if (useVel > 0) {\n"
 "    float2 e = velTex.Load(int3(i.uv * velSize, 0));\n"
 "    if (e.x != 0) {\n"
-"      float2 best = dec(e); float bl = dot(best, best);\n"
+"      float2 own = dec(e), best = own; float bl = dot(own, own);\n"
+"      float wc = nz / max(d, 1e-7), tol = 0.15 + 0.01 * wc;\n"
+"      bool still = all(abs(own - mv) <= qe(mv));\n"
 "      for (int y = -4; y <= 4; y++) for (int x = -4; x <= 4; x++) {\n"
 "        if (abs(x) > dil || abs(y) > dil) continue;\n"
 "        float2 n = velTex.Load(int3(i.uv * velSize + float2(x, y), 0));\n"
-"        if (n.x != 0) { float2 d = dec(n); float l = dot(d, d); if (l > bl) { bl = l; best = d; } }\n"
+"        if (n.x == 0) continue;\n"
+"        float2 v = dec(n); float l = dot(v, v);\n"
+"        if (l <= bl) continue;\n"
+"        float wn = nz / max(depthTex.Load(int3(i.pos.xy + float2(x, y) * size / velSize, 0)), 1e-7);\n"
+"        if (wn > wc + tol) continue;\n"
+"        if (wn < wc - tol && (still || !part(own, v))) continue;\n"
+"        bl = l; best = v;\n"
 "      }\n"
 "      if (pad > 0) return (best - mv) * size; mv = best; }\n"
 "    else if (pad > 0) return float2(0, 0);\n"
@@ -1333,13 +1343,17 @@ static struct {
     ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11Buffer *cb; ID3D11RenderTargetView *rtv; ID3D11Texture2D *rtv_of;
     int failed;
 } g_mv;
-typedef struct { float m[16]; float size[2]; float velSize[2]; float useVel; float pad; float dil; float pad2; } MvConst;
+typedef struct { float m[16]; float size[2]; float velSize[2]; float useVel; float pad; float dil; float nz; } MvConst;   /* nz: metres = nz / depth (reversed, infinite far plane) */
 /* 0.8.2 (BUG-6, hair/beard wobble): alpha-blended materials (hair, beards) write their velocity multiplied by the texture alpha
  * (CommonMotionBlurPass.cfi: OutputVelocityRT(cur, prev, fAlpha * diffuse alpha)), fine for motion blur, wrong for an upscaler:
  * every strand reports a different fraction of the head's motion (seen in a dump: beard edge, sideburns, eyebrows at 0-60 % of the
  * face's vector). VelocityDilate N: each object-velocity pixel takes the longest vector among the object-velocity pixels within
  * N pixels (the opaque skin / hair core next to it). Measured at 1594x896: radius 2 repairs 93 %, 3 99 %, 4 all of them.
- * -1 (default) = by render height: 3 up to 900 lines, 4 above. 0 = off. */
+ * -1 (default) = by render height: 3 up to 900 lines, 4 above. 0 = off.
+ * 1.2.0: only from a neighbour at the same depth (15 cm + 1 % of the distance), or from one in front when this pixel's vector is a
+ * fraction of the neighbour's: hair over a far background. Without that a still person beside a walking one, or a face beside a
+ * swinging arm, got the other one's vector. */
+static float g_prev_view[16], g_prev_proj[16], g_prev_cam[3]; static int g_have_prev;   /* camera of the last frame (get_view_proj) */
 static int vdil_radius(UINT rh) { int r = g_vdil; if (r < 0) r = rh > 900 ? 4 : 3; if (r > 4) r = 4; return r; }
 #if DBG
 static int g_vdump, g_mvdump, g_vstat_want, g_vcand;
@@ -1400,7 +1414,7 @@ static void mv_pass(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11ShaderRes
     if (!mv_compile(dev) || !mv_target(dev)) return;
     memcpy(c.m, M, sizeof c.m); c.size[0] = (float)rw; c.size[1] = (float)rh;
     c.velSize[0] = (float)vw; c.velSize[1] = (float)vh; c.useVel = (vel && vw && vh) ? 1.0f : 0.0f; c.pad = (g_vstat_want > 0 && !g_mvdump) ? 1.0f : 0.0f;   /* vstat: object minus camera vector */
-    c.dil = (float)vdil_radius(rh); c.pad2 = 0;
+    c.dil = (float)vdil_radius(rh); c.nz = g_prev_proj[14] < 0 ? -g_prev_proj[14] : g_prev_proj[14];   /* this frame's projection: get_view_proj ran before */
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_mv.cb, 0, NULL, &c, 0, 0);
     rt[0] = g_mv.rtv; cb0[0] = g_mv.cb;
     vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)rw; vp.Height = (float)rh; vp.MinDepth = 0; vp.MaxDepth = 1;
@@ -1899,7 +1913,6 @@ static void build_reprojection(float *M, const float *viewProjCur, const float *
  * row-major 4x4, row-vector convention). Its own "previous view" slot (renderer+0xaa0) is already overwritten with this
  * frame's view by the time the upscale runs, so we keep our own previous view AND previous projection (the game
  * ignores FOV changes; we do not). Returns 0 (zero motion, DLSS reset) on the first frame or after a camera cut. */
-static float g_prev_view[16], g_prev_proj[16], g_prev_cam[3]; static int g_have_prev;
 static void cam_pos(const float *V, float *c)
 {
     int k;

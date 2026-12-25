@@ -68,13 +68,40 @@ static void test_info(void)   /* the status line: every pixel of a letter agains
     T(bad == 0); T(pic[(20 * 900 + 20) * 4 + 3] == 100);
     g_no_upscaler = 1; g_dl.why = NULL; info_text(); T(g_in.len[1] > 10); g_no_upscaler = 0; g_cfg.fg = 0; ID3D11Texture2D_Release(t);
 }
+static float half(unsigned h) { int e = (h >> 10) & 31, i; float v = (float)(h & 1023) / 1024.0f + (e ? 1.0f : 0.0f); if (!e) e = 1; for (i = e; i < 15; i++) v *= 0.5f; for (i = 15; i < e; i++) v *= 2; return h & 0x8000 ? -v : v; }
+static BYTE enc(float v) { float a = v < 0 ? -v : v, s = 0.1f; int i; if (a == 0) return 127; for (i = 0; i < 12; i++) s = (s + a / s) * 0.5f; s *= 0.5f * 255.0f; return (BYTE)(127.0f + (v < 0 ? -s : s) + 0.5f); }
+static float t_z[W * W]; static BYTE t_v[W * W * 2]; static unsigned short t_o[W * W * 2];
+static void box(int x0, int x1, int y0, int y1, float metres, float vx, float vy) { int x, y; for (y = y0; y < y1; y++) for (x = x0; x < x1; x++) { t_z[y * W + x] = 0.25f / metres; t_v[(y * W + x) * 2] = enc(vx); t_v[(y * W + x) * 2 + 1] = enc(vy); } }
+static int mvis(int x, int y, float vx, float vy) { float a = half(t_o[(y * W + x) * 2]) - vx * W, b = half(t_o[(y * W + x) * 2 + 1]) - vy * W; return a < 0.15f && a > -0.15f && b < 0.15f && b > -0.15f; }
+static void test_motion(void)   /* VelocityDilate: hair is repaired, a still person beside a moving one is not dragged along */
+{
+    float M[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }; ID3D11Texture2D *z, *v; ID3D11ShaderResourceView *zs = NULL, *vs = NULL; int i;
+    for (i = 0; i < W * W; i++) t_z[i] = 0.25f / 60.0f;
+    box(6, 10, 4, 60, 2.0f, 0.003f, 0); box(10, 16, 4, 60, 2.05f, 0.01f, 0);        /* beard: 30 % of the face's vector */
+    box(20, 28, 4, 60, 2.0f, 0, 0); box(28, 34, 4, 32, 3.0f, 0.01f, 0); box(28, 34, 32, 60, 1.0f, 0.01f, 0);   /* still; a walking one behind, and in front */
+    box(40, 48, 4, 60, 2.0f, 0, 0.004f); box(48, 54, 4, 60, 0.6f, 0.01f, 0.01f);     /* an opponent, and an arm in front */
+    box(56, 58, 4, 60, 30.0f, 0.004f, 0); box(58, 63, 4, 60, 2.0f, 0.01f, 0);        /* hair ends over a far wall */
+    z = mktex(W, W, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R32_FLOAT, D3D11_USAGE_DEFAULT, t_z, W * 4); v = mktex(W, W, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R8G8_UNORM, D3D11_USAGE_DEFAULT, t_v, W * 2);
+    ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)z, NULL, &zs); ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)v, NULL, &vs);
+    g_dl.mv = mktex(W, W, D3D11_BIND_RENDER_TARGET, DXGI_FORMAT_R16G16_FLOAT, D3D11_USAGE_DEFAULT, NULL, 0); g_prev_proj[14] = 0.25f; g_vdil = 3;
+    mv_pass(D, C, zs, vs, W, W, M, W, W); readback((ID3D11Resource *)g_dl.mv, t_o, W * 4);
+    T(mvis(9, 30, 0.01f, 0)); T(mvis(8, 30, 0.01f, 0)); T(mvis(12, 30, 0.01f, 0)); T(mvis(2, 30, 0, 0));
+    T(mvis(27, 20, 0, 0)); T(mvis(27, 45, 0, 0)); T(mvis(30, 20, 0.01f, 0));
+    T(mvis(47, 30, 0, 0.004f)); T(mvis(50, 30, 0.01f, 0.01f)); T(mvis(57, 30, 0.01f, 0));
+    g_vdil = 0; mv_pass(D, C, zs, vs, W, W, M, W, W); readback((ID3D11Resource *)g_dl.mv, t_o, W * 4); T(mvis(9, 30, 0.003f, 0)); g_vdil = -1;
+    /* the camera pans (2 % of the width): the still person has the camera's vector and keeps it, sky and walls too */
+    M[12] = 0.02f; box(20, 28, 4, 60, 2.0f, 0.02f, 0); box(28, 34, 4, 60, 1.0f, 0.03f, 0);
+    ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)v, 0, NULL, t_v, W * 2, 0); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)z, 0, NULL, t_z, W * 4, 0);
+    mv_pass(D, C, zs, vs, W, W, M, W, W); readback((ID3D11Resource *)g_dl.mv, t_o, W * 4); T(mvis(27, 30, 0.02f, 0)); T(mvis(2, 30, 0.02f, 0)); T(mvis(30, 30, 0.03f, 0));
+    ID3D11DeviceContext_ClearState(C); REL(zs); REL(vs); REL(z); REL(v); REL(g_mv.rtv); g_mv.rtv_of = NULL; REL(g_dl.mv); g_prev_proj[14] = 0;
+}
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen(); test_info();
+    test_sharpen(); test_info(); test_motion();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }
