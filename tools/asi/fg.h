@@ -131,7 +131,7 @@ static int fg_file(const WCHAR *name)
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 static int fg_sl_files(void) { return g_cfg.fgtype != 1 && (!g_wine || g_cfg.fgtype == 2) && fg_file(FG_SL_DLL) && fg_file(FG_SL_MODEL); }   /* on Linux only when asked for: not tested there */
-static int fg_available(void) { return fg_file(FG_DLL) || (g_rtx >= 4000 && fg_sl_files()); }   /* a library is there: the menu shows the Frame Generation row */
+static int fg_available(void) { return g_mac && !g_mac_fg ? 0 : fg_file(FG_DLL) || (g_rtx >= 4000 && fg_sl_files()); }   /* a library is there: the menu shows the Frame Generation row */
 static int fg_multi(void)   /* 3x and 4x are possible: the menu shows them. Asked before Streamline runs too, so the card's name counts until it has answered */
 {
     if (g_fg_menu) return 1;

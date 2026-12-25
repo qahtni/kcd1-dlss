@@ -90,6 +90,8 @@ for f in Install-Linux-SteamDeck.sh Uninstall-Linux-SteamDeck.sh; do
   fill "$R/$f" | python3 -I -c 'import sys; s=sys.stdin.read(); py=open(sys.argv[1]).read().rstrip("\n"); assert s.count("@LAUNCH_OPTION_PY@\n")==1; sys.stdout.write(s.replace("@LAUNCH_OPTION_PY@\n", py+"\n"))' "$R/launch_option.py" > "$S/$f"
   chmod 755 "$S/$f"; bash -n "$S/$f"
 done
+# 1.1.1: the Mac installer and uninstaller are one script, it goes by its own name (standard download only)
+[ -n "$OPTI" ] || for f in Install-Mac.sh Uninstall-Mac.sh; do fill "$R/Mac.sh" > "$S/$f"; chmod 755 "$S/$f"; bash -n "$S/$f"; done
 ! grep -l '@[A-Z_]*@' "$S"/*.sh "$S"/*.bat "$S"/*.txt
 mkdir -p dist; rm -f "$OUT"; (cd "$STAGE" && 7z a -t7z -mx=9 "$OLDPWD/$OUT" "$TOP" >/dev/null)
 7z t "$OUT" >/dev/null && echo "built $OUT $(stat -c %s "$OUT") bytes, sha256 $(sha256sum "$OUT" | cut -c1-12), DLSS $DLSS_VERSION"

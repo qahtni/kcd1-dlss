@@ -32,6 +32,8 @@ REQUIREMENTS
   needs a GeForce RTX 40 or 50, Windows 10 2004 or newer and "Hardware-
   accelerated GPU scheduling" on (Windows Settings > Display > Graphics).
 - Windows, or Steam Deck / Linux with Proton (installer included).
+@STD@- Or a Mac with Apple silicon and CrossOver 26 (installer included): DLSS runs
+@STD@  on Apple's MetalFX there. See INSTALL ON A MAC.
 - Game version 1.9.8 (Steam). On any other version the plugin finds nothing
   it knows, changes nothing and says so in KCDDLSS.log.
 
@@ -58,6 +60,7 @@ FILES IN THIS ARCHIVE
   Only for bug reports, see REPORTING A PROBLEM.
 - Install-Windows.bat, Uninstall-Windows.bat
 - Install-Linux-SteamDeck.sh, Uninstall-Linux-SteamDeck.sh
+@STD@- Install-Mac.sh, Uninstall-Mac.sh
   Plain text: open them in a text editor to see exactly what they do.
 - OPTISCALER.txt: FSR / XeSS on AMD, Intel (and NVIDIA) through OptiScaler.
 
@@ -100,6 +103,36 @@ Properties > General > Launch Options. For a game somewhere else:
 @OPTI@Proton 9 or newer. OptiScaler is loaded from the game folder, so no
 @OPTI@OptiScaler Proton build is needed; see OPTISCALER.txt.
 
+@STD@INSTALL ON A MAC (CROSSOVER)
+@STD@The game has to run in CrossOver already (Windows Steam in a bottle).
+@STD@1. Extract the archive, for example to Downloads.
+@STD@2. Quit the game, quit Steam in the bottle (menu Steam > Exit) and quit the
+@STD@   CrossOver app.
+@STD@3. Open the Terminal app, type "bash " (with the space), drag Install-Mac.sh
+@STD@   into the Terminal window and press Return.
+@STD@It finds the game in your bottles, copies the mod, its settings and the
+@STD@loader to Bin/Win64, sets the bottle to D3DMetal (DXMT stays if you had
+@STD@chosen it) with CrossOver's DLSS switch on, and makes this one game load
+@STD@version.dll from its folder. For a game somewhere else:
+@STD@  bash Install-Mac.sh "BOTTLE NAME" "/path/to/KingdomComeDeliverance"
+@STD@By hand: copy install/KCDDLSS.asi, KCDDLSS.ini and version.dll to Bin/Win64;
+@STD@in CrossOver set the bottle's graphics to D3DMetal and switch DLSS
+@STD@on; in Wine Configuration > Libraries add "version" (native, then builtin).
+@STD@Good to know on a Mac:
+@STD@- The game picks "Low" by itself at its first start, because it misreads the
+@STD@  Mac's video memory. Set Settings > Graphics Settings > Overall image
+@STD@  quality yourself.
+@STD@- For the full Retina resolution switch on "High Resolution Mode" for the
+@STD@  bottle in CrossOver. MacBook Air M5, 2940x1912, High, in a village: 16 fps
+@STD@  native, 26 Quality, 37 Performance. Ultra Performance is not faster there,
+@STD@  the processor is the limit.
+@STD@- Frame generation is not available, and the DLSS Model row changes nothing
+@STD@  (MetalFX has one model).
+@STD@- OptiScaler is not needed.
+@STD@- DXMT works too, but only with the Steam overlay off for this game (right-
+@STD@  click the game > Properties > General): with it on the game closes during
+@STD@  its start.
+@STD@
 INSTALL BY HAND (NO SCRIPT)
 To open the game folder: in Steam, right-click Kingdom Come: Deliverance >
 Manage > Browse local files.
@@ -282,6 +315,8 @@ UNINSTALL
   KCDGrassFix.asi.off back to KCDGrassFix.asi. On Linux they
   also remove the launch option and the prefix setting (backups are kept).
 @OPTI@  The OptiScaler files go too (if OptiScaler.dll is the shipped one).
+@STD@- On a Mac: quit Steam in the bottle and CrossOver, then run Uninstall-Mac.sh
+@STD@  the same way as the installer. It also puts CrossOver's settings back.
 - By hand: delete those files from Bin\Win64 (keep version.dll and dinput8.dll if you use
   other .asi mods). On Linux also remove WINEDLLOVERRIDES="version=n,b"
   from the launch options.
@@ -295,12 +330,17 @@ GOOD TO KNOW
   in KCDDLSS.ini turns that off. If you already use another ASI loader as
   version.dll, the installer leaves it alone and the mod loads through it.
 - Tested on Windows 11 (RTX 4070: DLSS, OptiScaler FSR/XeSS, DLSS and FSR 3
-  frame generation at 2x) and on Linux with Proton (Bazzite, RX 9070 XT:
-  OptiScaler FSR 4, FSR 3 frame generation at 4K).
+  frame generation at 2x), on Linux with Proton (Bazzite, RX 9070 XT:
+  OptiScaler FSR 4, FSR 3 frame generation at 4K) and on a MacBook Air M5
+  (macOS 27.2, CrossOver 26.3, DXMT and D3DMetal).
 - The log is plain text and contains no personal data beyond the game path.
 
 CHANGES
 @VERSION@
+- New: Macs with Apple silicon through CrossOver 26 (DXMT or D3DMetal). DLSS
+  runs on Apple's MetalFX. Installer: Install-Mac.sh.
+- Windows and Linux: nothing changed.
+1.1.0
 - New: frame generation, off by default, with its own row in Advanced
   Graphics. DLSS Frame Generation on GeForce RTX 40 / 50, FSR 3 elsewhere.
   3x and 4x on RTX 50 are not tested. See FRAME GENERATION.

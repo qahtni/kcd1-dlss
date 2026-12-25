@@ -25,7 +25,7 @@
 #define DBG 0   /* release build: diagnostics (probe, NGX chatter, post-effect tracing) compiled out, console gets the bare minimum */
 #define BUILD_TAG ""
 #endif
-#define PLUGIN_TITLE "KCD DLSS 1.1.0 (M3: DLSS modes, render presets, live mip bias; prerequisites forced + watchdog; r_DLSSMode/r_DLSSPreset menu cvars) + 30 FPS Grass Fix + Disable Forced Conversation Sharpening" BUILD_TAG
+#define PLUGIN_TITLE "KCD DLSS 1.1.1 (M3: DLSS modes, render presets, live mip bias; prerequisites forced + watchdog; r_DLSSMode/r_DLSSPreset menu cvars) + 30 FPS Grass Fix + Disable Forced Conversation Sharpening" BUILD_TAG
 #define NGX_VERSION_API 0x15u
 #define NGX_ENGINE_TYPE_CUSTOM 0
 #define NGX_FEATURE_SUPERSAMPLING 1
@@ -213,6 +213,39 @@ static int preset_parse(const char *s, int *val)
     return -1;
 }
 static int g_fg_menu, g_wine;
+/* ---- Mac (CrossOver / Game Porting Toolkit, Wine on Apple Silicon) ----
+ * Everything that differs there hangs on g_mac, so Windows and Linux keep their tested paths:
+ *   - NGX: DXMT and D3DMetal bring their own nvngx.dll, which turns DLSS into Apple's MetalFX. It counts for every adapter, not only NVIDIA;
+ *   - NGX textures go through the D3D11 setter: DXMT before 0.81 (CrossOver 26 has 0.72) does not find textures set as void* (dxmt#233);
+ *   - D3D objects may live in memory Wine does not manage: VirtualQuery calls it free and VirtualProtect refuses it (mac_readable, vt_copy);
+ *   - MetalFX takes a scale of at most 3.0: render sizes are rounded up;
+ *   - no frame generation: it needs textures and a fence shared between D3D11 and D3D12. */
+static int g_mac, g_mac_cfg = -1, g_mac_fg;   /* ini (hidden): MacMode -1 auto, 0, 1; FrameGenerationMac 1 = try it */
+static volatile LONG g_probing;               /* > 0: a guarded read is running, its fault is not a crash */
+static const char *g_host_sys = "", *g_host_rel = "";
+static void platform_detect(void)
+{
+    typedef const char *(*PFN_WINE)(void); typedef void (*PFN_HOST)(const char **, const char **);
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    PFN_WINE wv = nt ? (PFN_WINE)(void *)GetProcAddress(nt, "wine_get_version") : NULL;
+    PFN_HOST hv = nt ? (PFN_HOST)(void *)GetProcAddress(nt, "wine_get_host_version") : NULL;
+    g_wine = wv != NULL;
+    if (hv) hv(&g_host_sys, &g_host_rel);
+    if (!g_host_sys) g_host_sys = "";
+    if (!g_host_rel) g_host_rel = "";
+    g_mac = streq(g_host_sys, "Darwin");
+}
+static void platform_apply(void)   /* after the ini; again at the first device (a Wine that hides its host shows DXMT's module by then) */
+{
+    static int said;
+    if (g_mac_cfg >= 0) g_mac = g_mac_cfg != 0;
+    else if (!g_mac) g_mac = GetModuleHandleW(L"winemetal.dll") != NULL;
+    if (said) return;
+    said = g_mac;
+    if (!g_mac) return;
+    LOG(log_s("mac: running on macOS ("); log_s(g_host_sys); log_s(" "); log_s(g_host_rel); log_s(")"); if (g_mac_cfg == 1) log_s(", forced by MacMode"));
+    if (g_cfg.fg && !g_mac_fg) { g_cfg.fg = 0; LOGC(log_s("mac: frame generation is not available on a Mac: off")); }
+}
 static int fg_parse(const char *w) { int n = ci_eq(w, "on") ? 2 : (int)parse_num(w); return n <= 0 ? 0 : n == 1 ? 2 : n > 6 ? 6 : n; }
 static void cfg_load(void)
 {
@@ -254,6 +287,8 @@ static void cfg_load(void)
 #ifdef KCDDLSS_DEBUG
         else if (ci_eq(k, "framegenerationmenu")) g_fg_menu = (int)parse_num(v);   /* 1 = the menu row of a GeForce RTX 50 on any card */
 #endif
+        else if (ci_eq(k, "macmode")) g_mac_cfg = (int)parse_num(v);
+        else if (ci_eq(k, "framegenerationmac")) g_mac_fg = (int)parse_num(v);
         else if (ci_eq(k, "framegenerationmodel")) g_cfg.fgml = (int)parse_num(v);   /* 0 FSR 3 (every GPU), 1 the library default (FSR 4 on Radeon RX 9000) */
         else if (ci_eq(k, "inventoryfix")) g_cfg.invfix = (int)parse_num(v);
         else if (ci_eq(k, "ngxdll")) { const char *w = cfg_word(v); int j = 0; while (w[j] && j < 63) { g_cfg.ngxdll[j] = (WCHAR)(unsigned char)w[j]; j++; } g_cfg.ngxdll[j] = 0; }
@@ -307,13 +342,14 @@ typedef NGX_Result (*VT_GetP)(NGX_Parameter *, const char *, void **);
 static void p_set_u(NGX_Parameter *p, const char *n, unsigned int v) { ((VT_SetU)VT(p, VT_SET_UINT))(p, n, v); }
 static void p_set_i(NGX_Parameter *p, const char *n, int v) { ((VT_SetI)VT(p, VT_SET_INT))(p, n, v); }
 static void p_set_f(NGX_Parameter *p, const char *n, float v) { ((VT_SetF)VT(p, VT_SET_FLOAT))(p, n, v); }
-static void p_set_p(NGX_Parameter *p, const char *n, void *v) { ((VT_SetP)VT(p, VT_SET_VOIDP))(p, n, v); }
+static void p_set_res(NGX_Parameter *p, const char *n, ID3D11Resource *v) { ((VT_SetP)VT(p, g_mac ? VT_SET_D3D11 : VT_SET_VOIDP))(p, n, v); }   /* the same as NVIDIA's SetD3d11Resource helper on a Mac */
 static NGX_Result p_get_u(NGX_Parameter *p, const char *n, unsigned int *v) { return ((VT_GetU)VT(p, VT_GET_UINT))(p, n, v); }
 static NGX_Result p_get_i(NGX_Parameter *p, const char *n, int *v) { return ((VT_GetI)VT(p, VT_GET_INT))(p, n, v); }
 static NGX_Result p_get_f(NGX_Parameter *p, const char *n, float *v) { return ((VT_GetF)VT(p, VT_GET_FLOAT))(p, n, v); }
 static NGX_Result p_get_p(NGX_Parameter *p, const char *n, void **v) { return ((VT_GetP)VT(p, VT_GET_VOIDP))(p, n, v); }
 
 static int g_core_from_game_dir;   /* NGX core came from the game folder (OptiScaler drop-in or a copied core) */
+static int core_any_gpu(void) { return g_core_from_game_dir || g_mac; }   /* this core does not need an NVIDIA adapter (Mac: the core belongs to the Metal layer) */
 static ID3D11DeviceContext *g_tick_ctx;   /* 0.8.1: the context the renderer draws with (last OMSetRenderTargets caller) */
 static int g_nv_seen;       /* 0.8.1: an NVIDIA device was created while an NGX core is loaded */
 static int g_no_upscaler;   /* 0.7.4: set at device creation when no NGX core / no NVIDIA + no drop-in: modes keep the native size */
@@ -376,6 +412,7 @@ static HMODULE ngx_load_core(void)
     }
     /* 3. plain search path */
     h = LoadLibraryW(L"_nvngx.dll"); if (!h) h = LoadLibraryW(L"nvngx.dll");
+    if (!h && g_mac) h = LoadLibraryW(L"nvngx-on-metalfx.dll");   /* Apple's name for it in the Game Porting Toolkit */
     if (h) LOG(log_s("NGX core from the search path"));
     return h;
 }
@@ -482,11 +519,18 @@ static void ngx_init(ID3D11Device *dev)
  * missing to the next step, so the drawn pose moves every frame. Found by bytes, not by address. */
 static int same(const BYTE *a, const BYTE *b, SIZE_T n) { while (n--) if (*a++ != *b++) return 0; return 1; }
 static int same_m(const BYTE *a, const BYTE *b, const BYTE *m, SIZE_T n) { while (n--) { if (*m++ && *a != *b) return 0; a++, b++; } return 1; }   /* m[i] 0 = any byte */
+static int mac_readable(const BYTE *p, SIZE_T n)   /* memory of the Mac side: Wine does not know it, so it is read under a guard */
+{
+    int bad;
+    InterlockedIncrement(&g_probing); bad = IsBadReadPtr(p, n); InterlockedDecrement(&g_probing);
+    return !bad;
+}
 static int readable(const BYTE *p, SIZE_T n)
 {
     MEMORY_BASIC_INFORMATION mbi; const BYTE *end = p + n;
     while (p < end) {
-        if (!VirtualQuery(p, &mbi, sizeof mbi)) return 0;
+        if (!VirtualQuery(p, &mbi, sizeof mbi)) return g_mac && mac_readable(p, (SIZE_T)(end - p));
+        if (g_mac && mbi.State != MEM_COMMIT) return mac_readable(p, (SIZE_T)(end - p));
         if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
         p = (const BYTE *)mbi.BaseAddress + mbi.RegionSize;
     }
@@ -608,7 +652,7 @@ static UINT device_vendor(ID3D11Device *dev, WCHAR *desc, UINT desc_cap)
 }
 
 static void hook_sampler_state(ID3D11Device *dev);
-static void hook_ctx(ID3D11DeviceContext *ctx); static void aa_pin_install(const char *src);
+static void hook_ctx(ID3D11DeviceContext *ctx); static void dcs_install(ID3D11DeviceContext *c); static void aa_pin_install(const char *src);
 /* ---- 0.8.1: environment block in the log, written once at the first device (support: which game build, which loader and
  * proxy dlls, which files next to the game, which GPUs, which mods). Read-only; nothing here changes the game. ---- */
 static BYTE *g_wh_base;
@@ -677,13 +721,13 @@ static void env_adapters(void)
 static void env_log(void)
 {
     static WCHAR p[MAX_PATH + 40], v[40]; static int done;
-    typedef LONG (WINAPI *PFN_VER)(OSVERSIONINFOW *); typedef const char *(*PFN_WINE)(void);
+    typedef LONG (WINAPI *PFN_VER)(OSVERSIONINFOW *); typedef const char *(*PFN_WINE)(void);   /* g_wine: platform_detect() */
     HMODULE nt = GetModuleHandleW(L"ntdll.dll"); PFN_VER rv = nt ? (PFN_VER)(void *)GetProcAddress(nt, "RtlGetVersion") : NULL;
     PFN_WINE wv = nt ? (PFN_WINE)(void *)GetProcAddress(nt, "wine_get_version") : NULL; OSVERSIONINFOW os;
     static const struct { const WCHAR *sec, *key; } keys[] = { { L"Upscalers", L"Dx11Upscaler" }, { L"FSR", L"Fsr4Update" }, { L"Menu", L"OverlayMenu" }, { L"Menu", L"ShortcutKey" }, { L"Spoofing", L"Dxgi" }, { L"Plugins", L"LoadAsiPlugins" } };
     DWORD k;
     if (done) return;
-    done = 1; g_wine = wv != NULL;
+    done = 1;
     memset(&os, 0, sizeof os); os.dwOSVersionInfoSize = sizeof os;
     if (rv && rv(&os) == 0) LOG(log_s("env: Windows "); log_u(os.dwMajorVersion); log_s("."); log_u(os.dwMinorVersion); log_s(" build "); log_u(os.dwBuildNumber);
                                if (wv) { log_s(", Wine / Proton "); log_s(wv()); });
@@ -706,6 +750,17 @@ static void env_log(void)
     env_modules();
 }
 
+static HMODULE mod_of(void *fn); static void log_mod(ULONG_PTR a);
+static void mac_env(ID3D11Device *dev)   /* which Metal layer, and where its objects live: decides which of the Mac paths are used */
+{
+    static int done; void **vt = *(void ***)dev; MEMORY_BASIC_INFORMATION mbi; int known;
+    if (done) return;
+    done = 1;
+    known = VirtualQuery(vt, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT;
+    LOG(log_s("mac: graphics layer "); log_s(GetModuleHandleW(L"winemetal.dll") ? "DXMT" : GetModuleHandleW(L"winevulkan.dll") ? "DXVK / wined3d" : "D3DMetal (no DXMT or Vulkan module)");
+        log_s(", device functions in "); log_mod(readable((BYTE *)(vt + 3), 8) ? (ULONG_PTR)vt[3] : 0); log_s(", vtable "); log_x((ULONG_PTR)vt); log_s(known ? " in Wine's memory" : " outside Wine's memory");
+        log_s("; NGX "); log_s(!g_ngx.core ? "none" : g_core_from_game_dir ? "from the game folder" : "of the graphics layer"));
+}
 static HRESULT WINAPI my_D3D11CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE dt, HMODULE sw, UINT flags, const D3D_FEATURE_LEVEL *fl, UINT nfl,
                                            UINT sdk, ID3D11Device **dev, D3D_FEATURE_LEVEL *outfl, ID3D11DeviceContext **ctx)
 {
@@ -714,10 +769,12 @@ static HRESULT WINAPI my_D3D11CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE dt, 
         log_s(", device "); log_x(dev ? (ULONG_PTR)*dev : 0); log_s(", feature level "); log_x(outfl ? (ULONG_PTR)*outfl : 0));
     if (SUCCEEDED(hr) && dev && *dev && dt != D3D_DRIVER_TYPE_NULL && dt != D3D_DRIVER_TYPE_REFERENCE) {
         WCHAR desc[64]; UINT vendor;
-        if (!g_ngx.core) { g_ngx.core = ngx_load_core(); if (g_ngx.core && !ngx_resolve()) { LOGC(log_s("NGX core lacks required D3D11 exports: DLSS unavailable")); } }
+        platform_apply();
+        if (!g_ngx.core) { g_ngx.core = ngx_load_core(); if (g_ngx.core && !ngx_resolve()) { LOGC(log_s("NGX core lacks required D3D11 exports: DLSS unavailable")); if (g_mac) g_ngx.core = NULL; } }   /* Mac: an upscaler for D3D12 only = none: the modes keep the native size */
         vendor = device_vendor(*dev, desc, 64);
         g_devices++;
         env_log();
+        if (g_mac) mac_env(*dev);
         LOG(log_s("  adapter vendor "); log_x(vendor); log_s(" \""); log_w(desc); log_s("\" (device #"); log_u((DWORD)g_devices); log_s(")"));
         aa_pin_install("device");
         /* 0.7.4: decide now whether any upscaler can run, so the modes keep the native render size otherwise (Steam Deck without
@@ -725,7 +782,7 @@ static HRESULT WINAPI my_D3D11CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE dt, 
         if (vendor == 0x10de && g_ngx.core) {   /* 0.8.1: an NVIDIA device takes the provisional "no upscaler" of another adapter back */
             g_nv_seen = 1;
             if (g_no_upscaler) { g_no_upscaler = 0; LOG(log_s("dlss: NVIDIA adapter found after one without an upscaler: upscaling possible again")); }
-        } else if (!g_no_upscaler && !(g_nv_seen && g_ngx.core) && vendor && vendor != 0x1414 && (!g_ngx.core || (vendor != 0x10de && !g_core_from_game_dir))) {
+        } else if (!g_no_upscaler && !(g_nv_seen && g_ngx.core) && vendor && vendor != 0x1414 && (!g_ngx.core || (vendor != 0x10de && !core_any_gpu()))) {
             /* 0.8.1 (BUG-3): provisional only. The game makes a device on every adapter while it enumerates them (an integrated
              * GPU next to a GeForce card landed here and switched the upscaling off for good); upscaler_decide() settles it
              * on the device the renderer really draws with, before the startup settings are applied. */
@@ -739,7 +796,7 @@ static HRESULT WINAPI my_D3D11CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE dt, 
                                                  OMSetRenderTargets applies the startup settings even when the game boots at native size */
             hook_sampler_state(*dev);
             if (ctx && *ctx) { ic = *ctx; ID3D11DeviceContext_AddRef(ic); } else ID3D11Device_GetImmediateContext(*dev, &ic);
-            if (ic) { hook_ctx(ic); ID3D11DeviceContext_Release(ic); }
+            if (ic) { hook_ctx(ic); if (g_mac) dcs_install(ic); ID3D11DeviceContext_Release(ic); }
         }
     }
     return hr;
@@ -1135,7 +1192,7 @@ static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, 
     if (g_ngx.dev != dev || !g_ngx.inited) {
         WCHAR desc[64]; UINT vendor = device_vendor(dev, desc, 64);
         LOG(log_s("dlss: renderer device "); log_x((ULONG_PTR)dev); log_s(" vendor "); log_x(vendor); log_s(" \""); log_w(desc); log_s("\""));
-        if (vendor != 0x10de && !g_core_from_game_dir) { LOGC(log_s("dlss: not an NVIDIA adapter and no drop-in core: disabled")); g_dl.disabled = 1; return 0; }
+        if (vendor != 0x10de && !core_any_gpu()) { LOGC(log_s("dlss: not an NVIDIA adapter and no drop-in core: disabled")); g_dl.disabled = 1; return 0; }
         ngx_init(dev);
         if (!g_ngx.available) { g_dl.disabled = 1; return 0; }
     }
@@ -2137,11 +2194,11 @@ static void dlss_frame(BYTE *self)
         else if (od.SampleDesc.Count != 1 || cd.SampleDesc.Count != 1) dl_fail("multisampled target");
         else if (ensure_feature(dev, ctx, rw, rh, nw, nh, od.Format)) {
             NGX_Parameter *p = g_dl.params;
-            p_set_p(p, "Color", col_res); p_set_p(p, "Output", (ID3D11Resource *)g_dl.out);
+            p_set_res(p, "Color", col_res); p_set_res(p, "Output", (ID3D11Resource *)g_dl.out);
 #ifndef KCDDLSS_OLDSWITCH
             hold_age(0); hold_input(col_res); hold_input(dep_res);
 #endif
-            p_set_p(p, "Depth", dep_res); p_set_p(p, "MotionVectors", (ID3D11Resource *)g_dl.mv);
+            p_set_res(p, "Depth", dep_res); p_set_res(p, "MotionVectors", (ID3D11Resource *)g_dl.mv);
             p_set_f(p, "Jitter.Offset.X", g_jt_sx * g_dl.jx); p_set_f(p, "Jitter.Offset.Y", g_jt_sy * g_dl.jy);
             p_set_f(p, "MV.Scale.X", 1.0f); p_set_f(p, "MV.Scale.Y", 1.0f);
             p_set_i(p, "Reset", g_dl.reset);
@@ -2354,6 +2411,7 @@ static void exec_commands(char *p, const char *src)
 /* ---- 0.6.0 DLSS modes: the render resolution follows the NVIDIA factor of the mode (NGX optimal settings when the core is up, else
  * the documented factors 1.5/1.72/2.0/3.0), applied through r_Width/r_Height; the game resizes its targets, the stretch hook sees the
  * new render size and re-creates the DLSS feature with the mode's quality value. Native = the game renders at native size (no stretch). */
+static UINT mfx_size(UINT r, UINT n) { return r * 3 < n ? (n + 2) / 3 : r; }   /* Mac: MetalFX scales by 3.0 at most, 2560 / 853 is over it */
 static void mode_apply(int mode, const char *src)
 {
     UINT nw = 0, nh = 0, rw = 0, rh = 0; char cmd[96], num[12]; const char *how = "factor table"; int i = 0, j;
@@ -2377,6 +2435,7 @@ static void mode_apply(int mode, const char *src)
     else {
         if (mode != 4 && g_ngx.inited && g_ngx.available) { ngx_log_optimal(nw, nh, mode, MODE_NAMES[mode], &rw, &rh); if (rw && rh) how = "NGX optimal settings"; }   /* UltraQuality: NGX has no size for it, the table's 0.83 is the point */
         if (!rw || !rh) { rw = (UINT)((float)nw / factor[mode] + 0.5f); rh = (UINT)((float)nh / factor[mode] + 0.5f); }
+        if (g_mac) { rw = mfx_size(rw, nw); rh = mfx_size(rh, nh); }
     }
     if (g_dl.feature && g_dl.quality != mode_quality(mode)) dl_drop_feature();   /* same render size, other quality value: re-create */
     if (g_dl.feature && (g_dl.rw != rw || g_dl.rh != rh || g_dl.quality != mode_quality(mode))) black_ms(g_cfg.blackms);   /* hide the resize (QoL, user 2026-11-08) */
@@ -2480,7 +2539,7 @@ static void fg_poll(void)   /* r_DLSSFrameGen from the menu or the console */
     if (v == g_fg_last) return;
     if (v == 1 || v < 0 || v > 6) { v = v == 1 ? 2 : v < 0 ? 0 : 6; utoa_w(num, (unsigned)v); ((PFN_ForceSet)VT(g_cv_fg, 10))(g_cv_fg, num); }
     g_fg_last = v; g_cfg.fg = v; utoa_w(num, (unsigned)v);
-    LOGC(log_s("menu: " CVAR_DLSSFG " -> "); log_i(v); log_s(v > 0 && !g_fg.sc ? ": starts with the next launch of the game" : v > 0 ? ": frame generation on" : ": frame generation off"));
+    LOGC(log_s("menu: " CVAR_DLSSFG " -> "); log_i(v); log_s(v > 0 && g_mac && !g_mac_fg ? ": not available on a Mac" : v > 0 && !g_fg.sc ? ": starts with the next launch of the game" : v > 0 ? ": frame generation on" : ": frame generation off"));
     ini_save_key("FrameGeneration", "framegeneration", num);
 }
 static void dlsspreset_sync(void)         /* after a preset change from the ini/console: show it in the menu cvar */
@@ -2700,12 +2759,12 @@ static void upscaler_decide(void)
     vendor = device_vendor(dev, desc, 64);
     ID3D11Device_Release(dev);
     if (!vendor || vendor == 0x1414) return;
-    no = !g_ngx.core || (vendor != 0x10de && !g_core_from_game_dir);
+    no = !g_ngx.core || (vendor != 0x10de && !core_any_gpu());
     LOG(log_s("dlss: the renderer draws on vendor "); log_x(vendor); log_s(" \""); log_w(desc); log_s("\": upscaler "); log_s(no ? "not available" : "available");
         if (no != g_no_upscaler) log_s(g_no_upscaler ? " (another adapter without one was only enumerated)" : " (changed)"));
     g_no_upscaler = no;
     if (no) LOGC(log_s("dlss: "); log_s(!g_ngx.core ? "no NGX core found" : "not an NVIDIA adapter and no OptiScaler / drop-in core");
-                 log_s(": upscaling off, the render size stays native (AMD / Intel: see OPTISCALER.txt)"));
+                 log_s(": upscaling off, the render size stays native ("); log_s(g_mac ? "Mac: turn on DLSS in the advanced settings of the CrossOver bottle, graphics backend DXMT or D3DMetal)" : "AMD / Intel: see OPTISCALER.txt)"));
 }
 static void cvars_exec_once(void)
 {
@@ -2988,6 +3047,28 @@ static void STDMETHODCALLTYPE my_OMSetRTUAV(ID3D11DeviceContext *c, UINT n, ID3D
 static const WCHAR *mod_name(ULONG_PTR addr, ULONG_PTR *base, WCHAR *buf, int n);
 static void log_mod(ULONG_PTR a) { ULONG_PTR base; WCHAR nm[MAX_PATH]; const WCHAR *bn = mod_name(a, &base, nm, MAX_PATH); if (bn) { log_w(bn); log_s("+"); log_x(a - base); } else log_x(a); }
 static HMODULE mod_of(void *fn) { HMODULE m = NULL; return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)fn, &m) ? m : NULL; }
+/* Mac: when the context's vtable cannot be written, the object gets a copy of it that can. Two words in front go along (C++ type
+ * information) and more entries than D3D11 has, in case the class has functions of its own behind them. */
+#define VTC_N 512
+#define VTC_MIN 115   /* functions of ID3D11DeviceContext */
+static struct { void **of; void *mem[VTC_N + 2]; } g_vtc[2]; static int g_vtc_n;
+static void **vt_copy(void **vt)
+{
+    int i;
+    for (i = 0; i < g_vtc_n; i++) if (g_vtc[i].of == vt) return g_vtc[i].mem + 2;
+    if (g_vtc_n >= 2) return NULL;
+    for (i = 0; i < VTC_N + 2 && readable((const BYTE *)(vt - 2 + i), 8); i++) g_vtc[g_vtc_n].mem[i] = vt[i - 2];
+    if (i < VTC_MIN + 2) return NULL;
+    g_vtc[g_vtc_n].of = vt;
+    return g_vtc[g_vtc_n++].mem + 2;
+}
+static int vt_replace(ID3D11DeviceContext *ctx, void **own)
+{
+    int bad;
+    InterlockedIncrement(&g_probing); bad = IsBadWritePtr(ctx, 8); InterlockedDecrement(&g_probing);
+    if (!bad) *(void ***)ctx = own;
+    return !bad;
+}
 #define CTXH_N 9
 static void hook_ctx(ID3D11DeviceContext *ctx)
 {
@@ -3003,6 +3084,7 @@ static void hook_ctx(ID3D11DeviceContext *ctx)
     for (slot = 0; slot < g_ctxh_n; slot++) if (g_ctxh[slot].vt == vt) break;
     if (slot >= CTXH_MAX) return;
     rehook = slot < g_ctxh_n;
+    if (g_mac && !rehook && !readable((const BYTE *)&vt[10], 61 * sizeof(void *))) return;
     for (i = 0; i < 6; i++) save[i] = (void **)&g_ctxh[slot].ss[i];
     save[6] = (void **)&g_ctxh[slot].omrt; save[7] = (void **)&g_ctxh[slot].omrtuav; save[8] = (void **)&g_ctxh[slot].omds;
     /* An entry that is not ours any more: the D3D11 runtime put its own function back (0.7.1/0.7.5: now and then after creation, every frame
@@ -3028,7 +3110,20 @@ static void hook_ctx(ID3D11DeviceContext *ctx)
         }
     }
     if (!g_sc_cs_init) { InitializeCriticalSection(&g_sc_cs); g_sc_cs_init = 1; }
-    if (!VirtualProtect(&vt[10], 61 * sizeof(void *), PAGE_READWRITE, &old)) { static int once; if (!once) { once = 1; LOG(log_s("cannot write the context vtable: no mip bias")); } return; }
+    if (!VirtualProtect(&vt[10], 61 * sizeof(void *), PAGE_READWRITE, &old)) {
+        void **own; int k; static int said;
+        if (!g_mac || rehook) { if (!said) { said = 1; LOG(log_s("cannot write the context vtable: no mip bias")); } return; }
+        own = vt_copy(vt);
+        if (!own) { if (!said++) LOG(log_s("mac: context vtable "); log_x((ULONG_PTR)vt); log_s(" can neither be written nor copied: no mip bias, no inventory fix")); return; }
+        for (k = 0; k < g_ctxh_n; k++) if (g_ctxh[k].vt == own) break;
+        if (k == g_ctxh_n) {   /* k == slot: a free one */
+            for (i = 0; i < CTXH_N; i++) { *save[i] = vt[idx[i]]; own[idx[i]] = mine[i]; }
+            g_ctxh[k].vt = own; g_ctxh_n++;
+        }
+        if (!vt_replace(ctx, own)) { if (!said++) LOG(log_s("mac: the context object cannot be written: no mip bias, no inventory fix")); return; }
+        if (!said++) LOG(log_s("mac: context vtable "); log_x((ULONG_PTR)vt); log_s(" cannot be written: the context uses a copy with our functions"));
+        return;
+    }
     g_ctxh[slot].vt = vt;
     for (i = 0; i < CTXH_N; i++) if (lost & (1 << i)) *save[i] = vt[idx[i]];
     if (slot == g_ctxh_n) g_ctxh_n++;
@@ -3037,13 +3132,15 @@ static void hook_ctx(ID3D11DeviceContext *ctx)
     if (!rehook) LOG(log_s("sampler cache: context vtable "); log_x((ULONG_PTR)vt); log_s(" hooked (#"); log_i(slot + 1); log_s(", 6 SetSamplers stages + OMSetRenderTargets): mip bias applied at bind time"));
 }
 
+#include "mac_dcs.h"   /* a function DXMT before 0.81 lacks and the Steam overlay needs */
+
 static void hook_sampler_state(ID3D11Device *dev)
 {
     void **vt = *(void ***)dev; DWORD old, tmp;
     if (!vt || g_css_vtable == vt) return;
     if (g_css_vtable) { LOG(log_s("second device vtable "); log_x((ULONG_PTR)vt); log_s(": mip bias hook not installed there")); return; }
     if (vt[23] == (void *)my_CreateSamplerState) { g_css_vtable = vt; return; }
-    if (!VirtualProtect(&vt[23], sizeof(void *), PAGE_READWRITE, &old)) { LOG(log_s("cannot write the device vtable: no mip bias")); return; }
+    if (!VirtualProtect(&vt[23], sizeof(void *), PAGE_READWRITE, &old)) { LOG(log_s(g_mac ? "mac: device vtable not writable: samplers get the mip bias when the game binds them" : "cannot write the device vtable: no mip bias")); return; }
     g_real_css = (PFN_CreateSamplerState)vt[23];
     vt[23] = (void *)my_CreateSamplerState;
     VirtualProtect(&vt[23], sizeof(void *), old, &tmp);
@@ -3548,7 +3645,7 @@ static const WCHAR *mod_name(ULONG_PTR addr, ULONG_PTR *base, WCHAR *buf, int n)
 static LONG CALLBACK crash_handler(EXCEPTION_POINTERS *ep)
 {
     static LONG once; DWORD code; ULONG_PTR pc, base, *sp, v; WCHAR nm[MAX_PATH]; const WCHAR *bn; int i, shown = 0;
-    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord || g_probing) return EXCEPTION_CONTINUE_SEARCH;
     code = ep->ExceptionRecord->ExceptionCode;
     if (code != 0xC0000005 && code != 0xC000001D && code != 0xC0000094 && code != 0xC00000FD && code != 0xC0000409 && code != 0xC0000096) return EXCEPTION_CONTINUE_SEARCH;
     if (InterlockedCompareExchange(&once, 1, 0) != 0) return EXCEPTION_CONTINUE_SEARCH;
@@ -3582,7 +3679,9 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
         log_init(self);
         AddVectoredExceptionHandler(1, crash_handler);
         LOGC(log_s(PLUGIN_TITLE));
+        platform_detect();
         cfg_load();
+        platform_apply();
         ntdll = GetModuleHandleW(L"ntdll.dll");
         reg = ntdll ? (REGISTER_FN)(void *)GetProcAddress(ntdll, "LdrRegisterDllNotification") : NULL;
         if (!reg || reg(0, on_dll, NULL, &cookie) != 0) reg = NULL;
