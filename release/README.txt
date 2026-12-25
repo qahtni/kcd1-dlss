@@ -33,6 +33,8 @@ Steam Deck / Linux (Proton 9 or newer)
 @STD@  2. In the Terminal app type "bash " (with the space), drag Install-Mac.sh
 @STD@     into the window and press Return. See ON A MAC below.
 Do not install it with Vortex: its files belong in Bin\Win64, not in Mods.
+On Epic that folder is Bin\Win64MasterMasterEpicPGO: read it wherever this file
+says Bin\Win64. The installers find the right one themselves.
 
 UPDATE: run the installer of the new version. It replaces the mod's own
 files and keeps your KCDDLSS.ini.
@@ -134,7 +136,8 @@ It works next to other mods; the menu rows are added to whichever menu page is
 loaded.
 
 INSTALL BY HAND
-Copy into Bin\Win64 (the folder with KingdomCome.exe), from install\:
+Copy into Bin\Win64, on Epic Bin\Win64MasterMasterEpicPGO (always the folder
+with KingdomCome.exe, not Win64Shared), from install\:
 @STD@KCDDLSS.asi, KCDDLSS.ini, nvngx_dlss.dll, version.dll, a second copy of
 @STD@version.dll named dinput8.dll, and the .dll files of FrameGeneration.
 @OPTI@KCDDLSS.asi, KCDDLSS.ini, version.dll, a second copy of version.dll named

@@ -23,12 +23,17 @@ case $(basename "$0") in [Uu]ninstall*) MODE=uninstall;; *) MODE=install;; esac
 
 die() { echo; echo "ERROR: $*"; echo "Nothing more was changed."; exit 1; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+bin_dir() {  # the folder in Bin that holds KingdomCome.exe; the known names first (Epic's, Win64), others can be backups. Epic and GOG write "bin"
+  local d
+  for d in "$1"/[Bb]in/Win64MasterMasterEpicPGO "$1"/[Bb]in/Win64 "$1"/[Bb]in/*; do [ -f "$d/$EXE" ] && { echo "$d"; return 0; }; done
+  return 1
+}
 games() {  # bottle <tab> game folder
   local b e
   for b in "$CXBOTTLES"/*/; do
     [ -d "${b}drive_c" ] || continue
-    find "${b}drive_c" -maxdepth 8 -type f -path "*/Bin/Win64/$EXE" 2>/dev/null | while IFS= read -r e; do
-      printf '%s\t%s\n' "$(basename "$b")" "${e%/Bin/Win64/$EXE}"; done
+    find "${b}drive_c" -maxdepth 8 -type f -ipath "*/bin/*/$EXE" 2>/dev/null | sed 's|/[Bb]in/[^/]*/[^/]*$||' | sort -u | while IFS= read -r e; do
+      bin_dir "$e" >/dev/null && printf '%s\t%s\n' "$(basename "$b")" "$e"; done
   done
 }
 conf_get() {  # value of KEY in [EnvironmentVariables], "-" when there is none
@@ -54,7 +59,7 @@ WINE="$CXAPP/Contents/SharedSupport/CrossOver/bin/wine"
 
 BOTTLE=${1:-}; G=${2:-}
 if [ -n "$G" ]; then
-  G=${G%/}; [ -f "$G/Bin/Win64/$EXE" ] || die "There is no Bin/Win64/$EXE in $G."
+  G=${G%/}; bin_dir "$G" >/dev/null || die "There is no $EXE in $G/Bin."
 else
   L=$(games); [ -n "$BOTTLE" ] && L=$(printf '%s\n' "$L" | awk -F'\t' -v b="$BOTTLE" '$1 == b')
   [ -n "$L" ] || die "Kingdom Come: Deliverance was not found in ${BOTTLE:+the bottle \"$BOTTLE\" of }CrossOver.
@@ -66,18 +71,18 @@ Give the bottle and the game folder yourself:
   fi
   BOTTLE=${L%%"$TAB"*}; G=${L#*"$TAB"}
 fi
-B=$G/Bin/Win64; CONF=$CXBOTTLES/$BOTTLE/cxbottle.conf; STATE=$CXBOTTLES/$BOTTLE/KCDDLSS-mac.txt
+B=$(bin_dir "$G"); BN=${B#"$G"/}; CONF=$CXBOTTLES/$BOTTLE/cxbottle.conf; STATE=$CXBOTTLES/$BOTTLE/KCDDLSS-mac.txt
 [ -f "$CONF" ] || die "There is no bottle named \"$BOTTLE\"."
 echo "Bottle: $BOTTLE"; echo "Game:   $G"
-pgrep -f "Win64.KingdomCome[.]exe" >/dev/null && die "The game is running. Quit it first."   # macOS shows the whole Windows path as the name
+pgrep -f "[Bb]in.[^/\\]*.KingdomCome[.]exe" >/dev/null && die "The game is running. Quit it first."   # macOS shows the whole Windows path as the name
 pgrep -x wineserver >/dev/null && die "A CrossOver bottle is still running. Quit Steam in it (menu Steam > Exit) and the CrossOver app,
 wait a few seconds and run this again."
 
 if [ "$MODE" = uninstall ]; then
   for f in KCDDLSS.asi KCDDLSS.ini KCDDLSS.log KCDDLSS.prev.log KCDDLSS-menu.xml KCDDLSS.cmd; do [ -e "$B/$f" ] && rm -f "$B/$f" && echo "Deleted: $f"; done
   KEEP=
-  for f in "$B"/*.asi; do [ -e "$f" ] && KEEP="Bin/Win64 still has another plugin ($(basename "$f"))"; done
-  if [ -f "$B/version.dll" ] && [ "$(sha "$B/version.dll")" != "$UAL_SHA" ]; then KEEP="Bin/Win64/version.dll is not from this mod"; fi
+  for f in "$B"/*.asi; do [ -e "$f" ] && KEEP="$BN still has another plugin ($(basename "$f"))"; done
+  if [ -f "$B/version.dll" ] && [ "$(sha "$B/version.dll")" != "$UAL_SHA" ]; then KEEP="$BN/version.dll is not from this mod"; fi
   if [ -n "$KEEP" ]; then echo "Loader kept: $KEEP."
   else
     [ -f "$B/version.dll" ] && rm -f "$B/version.dll" && echo "Deleted: version.dll"

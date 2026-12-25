@@ -48,7 +48,21 @@ COPIED=
 die() { echo; echo "ERROR: $*"; [ -n "$COPIED" ] && echo "Some files were already copied. Solve the problem, then run this installer again." || echo "Nothing was changed."; exit 1; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 ours() { case " $KNOWN " in *" $(basename "$1"):$(sha "$1") "*) return 0;; esac; return 1; }   # a library an older version of this mod installed: replaced. Any other is your own: kept
-is_game() { [ -f "$1/Bin/Win64/KingdomCome.exe" ]; }
+sub() { find "$1" -maxdepth 1 -type d -iname "$2" 2>/dev/null | head -n 1; }   # folder by name, any case (GOG has "bin")
+bin_dir() {  # the folder in Bin that holds KingdomCome.exe (its name differs: Win64, on Epic Win64MasterMasterEpicPGO)
+  # more than one: the known names win, Epic's first (some have a copy of it named Win64); the others are backups
+  local b l; b=$(sub "$1" bin); [ -n "$b" ] || return 1
+  l=$(find "$b" -mindepth 2 -maxdepth 2 -type f -iname kingdomcome.exe -printf '%h\n' 2>/dev/null | sort); [ -n "$l" ] || return 1
+  { grep -i '/win64mastermasterepicpgo$' <<< "$l"; grep -i '/win64$' <<< "$l"; echo "$l"; } | head -n 1
+}
+is_game() { bin_dir "$1" >/dev/null; }
+heroic_dirs() {  # install folders of the Epic and GOG games in Heroic (native and Flatpak)
+  local c
+  for c in "$HOME/.config/heroic" "$HOME/.var/app/com.heroicgameslauncher.hgl/config/heroic"; do
+    cat "$c/legendaryConfig/legendary/installed.json" "$c/gog_store/installed.json" 2>/dev/null |
+      grep -oE '"install_path"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/^.*:[[:space:]]*"//; s/"$//'
+  done
+}
 steam_libs() {  # every Steam library folder, one per line
   local r
   for r in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root" \
@@ -61,7 +75,9 @@ find_game() {  # candidate game folders, one per line
   local d lib
   for d in "$SELF/../.." "$SELF"; do is_game "$d" && { (cd "$d" && pwd -P); return; }; done
   steam_libs | while IFS= read -r lib; do d=$lib/steamapps/common/KingdomComeDeliverance; is_game "$d" && (cd "$d" && pwd -P); done
-  find "$HOME/Games" -maxdepth 6 -type f -path '*/Bin/Win64/KingdomCome.exe' 2>/dev/null | sed 's|/Bin/Win64/KingdomCome.exe$||'
+  heroic_dirs | while IFS= read -r d; do is_game "$d" && (cd "$d" && pwd -P); done
+  find "$HOME/Games" -maxdepth 6 -type f -ipath '*/bin/*/kingdomcome.exe' -printf '%h\n' 2>/dev/null |
+    while IFS= read -r d; do d=$(dirname "$(dirname "$d")"); is_game "$d" && (cd "$d" && pwd -P); done
 }
 steam_roots() {  # Steam installs (not libraries), each once
   local r
@@ -107,7 +123,7 @@ prefix_busy() {  # is a wineserver of this prefix still alive? (it rewrites user
 SELF=$(cd "$(dirname "$0")" && pwd -P)
 echo "DLSS for Kingdom Come: Deliverance @VERSION@ - install"
 if [ $# -ge 1 ]; then
-  is_game "$1" || die "No Kingdom Come: Deliverance in $1 (it needs Bin/Win64/KingdomCome.exe)."
+  is_game "$1" || die "No Kingdom Come: Deliverance in $1 (it is the folder with Bin, Data and Engine)."
   GAME=$(cd "$1" && pwd -P)
 else
   mapfile -t found < <(find_game | awk '!seen[$0]++')
@@ -125,7 +141,7 @@ else
   fi
 fi
 echo "Game folder: $GAME"
-B=$GAME/Bin/Win64
+B=$(bin_dir "$GAME"); BN=${B#"$GAME"/}
 pgrep -f '[K]ingdomCome\.exe' >/dev/null && die "The game is running. Close it first."
 @STD@for f in KCDDLSS.asi KCDDLSS.ini nvngx_dlss.dll version.dll; do [ -f "$SELF/install/$f" ] || die "install/$f is missing from $SELF."; done
 @OPTI@for f in KCDDLSS.asi KCDDLSS.ini version.dll OptiScaler/OptiScaler.dll OptiScaler/OptiScaler.ini; do [ -f "$SELF/install/$f" ] || die "install/$f is missing from $SELF."; done
@@ -140,12 +156,12 @@ for e in $FG_SHAS; do f=install/FrameGeneration/${e%%:*}
 cp -f "$SELF/install/KCDDLSS.asi" "$B/KCDDLSS.asi" || { rm -f "$B/KCDDLSS.asi"; die "Could not copy KCDDLSS.asi to $B."; }
 COPIED=1
 rm -f "$B/KCDDLSS.log"
-echo "Mod: Bin/Win64/KCDDLSS.asi copied."
-if [ -e "$B/KCDDLSS.ini" ]; then echo "Settings: Bin/Win64/KCDDLSS.ini is already there. Kept (delete it to get the defaults)."
-else cp -f "$SELF/install/KCDDLSS.ini" "$B/KCDDLSS.ini" || die "Could not copy KCDDLSS.ini to $B."; echo "Settings: Bin/Win64/KCDDLSS.ini copied."; fi
-@STD@if [ -e "$B/nvngx_dlss.dll" ] && ! ours "$B/nvngx_dlss.dll"; then echo "DLSS: Bin/Win64/nvngx_dlss.dll is already there and is your own version. Kept."
+echo "Mod: $BN/KCDDLSS.asi copied."
+if [ -e "$B/KCDDLSS.ini" ]; then echo "Settings: $BN/KCDDLSS.ini is already there. Kept (delete it to get the defaults)."
+else cp -f "$SELF/install/KCDDLSS.ini" "$B/KCDDLSS.ini" || die "Could not copy KCDDLSS.ini to $B."; echo "Settings: $BN/KCDDLSS.ini copied."; fi
+@STD@if [ -e "$B/nvngx_dlss.dll" ] && ! ours "$B/nvngx_dlss.dll"; then echo "DLSS: $BN/nvngx_dlss.dll is already there and is your own version. Kept."
 @STD@else cp -f "$SELF/install/nvngx_dlss.dll" "$B/nvngx_dlss.dll" || { rm -f "$B/nvngx_dlss.dll"; die "Could not copy nvngx_dlss.dll to $B (disk full?). The half-copied file was removed."; }
-@STD@     cp -f "$SELF/install/NVIDIA-DLSS-LICENSE.txt" "$B/NVIDIA-DLSS-LICENSE.txt" 2>/dev/null; echo "DLSS: Bin/Win64/nvngx_dlss.dll copied (NVIDIA DLSS @DLSS_VERSION@)."; fi
+@STD@     cp -f "$SELF/install/NVIDIA-DLSS-LICENSE.txt" "$B/NVIDIA-DLSS-LICENSE.txt" 2>/dev/null; echo "DLSS: $BN/nvngx_dlss.dll copied (NVIDIA DLSS @DLSS_VERSION@)."; fi
 @STD@# Coming from the OptiScaler download: its line in the settings would keep NVIDIA DLSS switched off.
 @STD@if grep -qiE '^[[:space:]]*NgxDll[[:space:]]*=[[:space:]]*OptiScaler' "$B/KCDDLSS.ini"; then
 @STD@  sed -i -E 's/^[[:space:]]*(NgxDll[[:space:]]*=)/;\1/I' "$B/KCDDLSS.ini"
@@ -155,14 +171,14 @@ else cp -f "$SELF/install/KCDDLSS.ini" "$B/KCDDLSS.ini" || die "Could not copy K
 @STD@[ -e /proc/driver/nvidia/version ] || echo "NOTE: no NVIDIA driver on this computer. On AMD and Intel (also the Steam Deck) take the OptiScaler download of the mod."
 # Frame generation (off until switched on in the menu). An AMD library that is already there stays; NVIDIA's files belong together and must match the mod.
 for e in $FG_SHAS; do f=${e%%:*}
-  case $f in sl.*|nvngx_dlssg.dll) ;; *) [ -e "$B/$f" ] && { echo "Frame generation: Bin/Win64/$f is already there. Kept."; continue; };; esac
+  case $f in sl.*|nvngx_dlssg.dll) ;; *) [ -e "$B/$f" ] && { echo "Frame generation: $BN/$f is already there. Kept."; continue; };; esac
   cp -f "$SELF/install/FrameGeneration/$f" "$B/$f" || { rm -f "$B/$f"; die "Could not copy $f to $B (disk full?). The half-copied file was removed."; }
 done
 mkdir -p "$B/KCDDLSS-Licenses" && cp -f "$SELF/install/FrameGeneration/Licenses/"* "$B/KCDDLSS-Licenses/" 2>/dev/null
-echo "Frame generation: its files are in Bin/Win64. It is off until you switch it on in the game's menu."
+echo "Frame generation: its files are in $BN. It is off until you switch it on in the game's menu."
 @OPTI@# OptiScaler: a different OptiScaler.dll already there is the user's own setup and stays.
 @OPTI@if [ -e "$B/OptiScaler.dll" ] && ! ours "$B/OptiScaler.dll"; then
-@OPTI@  echo "OptiScaler: Bin/Win64/OptiScaler.dll is already there and is a different file. Left alone, the mod uses it."
+@OPTI@  echo "OptiScaler: $BN/OptiScaler.dll is already there and is a different file. Left alone, the mod uses it."
 @OPTI@else
 @OPTI@  for f in OptiScaler.dll libxess.dll libxess_dx11.dll libxell.dll amd_fidelityfx_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_vk.dll; do
 @OPTI@    cp -f "$SELF/install/OptiScaler/$f" "$B/$f" || { rm -f "$B/$f"; die "Could not copy $f to $B (disk full?). The half-copied file was removed."; }
@@ -173,12 +189,12 @@ echo "Frame generation: its files are in Bin/Win64. It is off until you switch i
 @OPTI@  # OptiScaler.ini (also a kept one): GPU spoofing off; with it on OptiScaler 0.9.4 can hang at start when another game in the library has DLSS
 @OPTI@  sed -i -E 's/^[ \t]*(Dxgi|StreamlineSpoofing)[ \t]*=[^\r]*/\1=false/' "$B/OptiScaler.ini" && echo "Settings: OptiScaler.ini set to Dxgi=false and StreamlineSpoofing=false (GPU spoofing off)."
 @OPTI@  mkdir -p "$B/OptiScaler-Licenses" && cp -f "$SELF/install/OptiScaler/Licenses/"* "$B/OptiScaler-Licenses/" 2>/dev/null
-@OPTI@  echo "OptiScaler: Bin/Win64/OptiScaler.dll and its FSR / XeSS files copied (OptiScaler @OPTI_VERSION@)."
+@OPTI@  echo "OptiScaler: $BN/OptiScaler.dll and its FSR / XeSS files copied (OptiScaler @OPTI_VERSION@)."
 @OPTI@fi
 @OPTI@# KCDDLSS.ini: NgxDll = OptiScaler.dll (the line is replaced, or added if an old ini has none; CRLF kept)
 @OPTI@if awk '/^[ \t]*NgxDll[ \t]*=/ { cr = sub(/\r$/, ""); print "NgxDll = OptiScaler.dll" (cr ? "\r" : ""); n = 1; next } { print } END { if (!n) printf "NgxDll = OptiScaler.dll\r\n" }' "$B/KCDDLSS.ini" > "$B/KCDDLSS.ini.kcddlss-tmp" && mv -f "$B/KCDDLSS.ini.kcddlss-tmp" "$B/KCDDLSS.ini"; then
 @OPTI@  echo "Settings: KCDDLSS.ini set to NgxDll = OptiScaler.dll (the mod uses OptiScaler)."
-@OPTI@else rm -f "$B/KCDDLSS.ini.kcddlss-tmp"; echo "Settings: could not edit KCDDLSS.ini. Set the line NgxDll = OptiScaler.dll in Bin/Win64/KCDDLSS.ini yourself."; fi
+@OPTI@else rm -f "$B/KCDDLSS.ini.kcddlss-tmp"; echo "Settings: could not edit KCDDLSS.ini. Set the line NgxDll = OptiScaler.dll in $BN/KCDDLSS.ini yourself."; fi
 if [ -e "$B/KCDGrassFix.asi" ]; then mv -f "$B/KCDGrassFix.asi" "$B/KCDGrassFix.asi.off" && echo "Grass: standalone 30 FPS Grass Fix set aside as KCDGrassFix.asi.off (this mod contains it)."; fi
 # Options-menu rows: since 0.8.0 the plugin adds them to the page in memory. The Mods/KCDDLSS pak of BETA 1/2 must go (it would double the rows).
 for MODS in "$GAME/Mods" "$GAME/mods"; do
@@ -186,12 +202,12 @@ for MODS in "$GAME/Mods" "$GAME/mods"; do
   [ -f "$MODS/mod_order.txt" ] && grep -qix 'KCDDLSS' "$MODS/mod_order.txt" && { grep -vix 'KCDDLSS' "$MODS/mod_order.txt" > "$MODS/mod_order.kcddlss-tmp"; mv -f "$MODS/mod_order.kcddlss-tmp" "$MODS/mod_order.txt"; }
 done
 if [ -e "$B/version.dll" ] && [ "$(sha "$B/version.dll")" != "$UAL_SHA" ]; then
-  echo "Loader: Bin/Win64/version.dll is already there and is a different file. Left alone."
-  echo "        If it is an ASI loader, the mod loads through it. Check Bin/Win64/KCDDLSS.log after a start."
+  echo "Loader: $BN/version.dll is already there and is a different file. Left alone."
+  echo "        If it is an ASI loader, the mod loads through it. Check $BN/KCDDLSS.log after a start."
 else
   cp -f "$SELF/install/version.dll" "$B/version.dll" || die "Could not copy version.dll to $B."
   cp -f "$SELF/install/Ultimate-ASI-Loader-LICENSE.txt" "$B/Ultimate-ASI-Loader-LICENSE.txt" 2>/dev/null
-  echo "Loader: Bin/Win64/version.dll copied (Ultimate ASI Loader)."
+  echo "Loader: $BN/version.dll copied (Ultimate ASI Loader)."
 fi
 
 # 2. Proton: let it load version.dll from the game folder (Wine prefers its own copy otherwise)
@@ -259,8 +275,8 @@ cp -f "$SELF/Uninstall-Linux-SteamDeck.sh" "$GAME/KCDDLSS-Uninstall.sh" &&
 cp -f "$SELF/README.txt" "$GAME/KCDDLSS-README.txt" 2>/dev/null
 echo
 echo "Done. Start the game. If upscaling cannot run, the game shows the reason in the top left corner for 20 seconds."
-@STD@echo "If Bin/Win64/KCDDLSS.log does not appear, the loader did not start: see README.txt. \"no usable NGX core\" in the log on an"
+@STD@echo "If $BN/KCDDLSS.log does not appear, the loader did not start: see README.txt. \"no usable NGX core\" in the log on an"
 @STD@echo "NVIDIA card: add PROTON_ENABLE_NVAPI=1 to the launch options. AMD / Intel: see OPTISCALER.txt."
-@OPTI@echo "If Bin/Win64/KCDDLSS.log does not appear, the loader did not start: see README.txt."
+@OPTI@echo "If $BN/KCDDLSS.log does not appear, the loader did not start: see README.txt."
 @OPTI@echo "Upscaler: OptiScaler. In the game press Insert for its overlay (FSR or XeSS). More: OPTISCALER.txt."
-echo "Settings (DLSS mode, preset, sharpness): Bin/Win64/KCDDLSS.ini, read at every start."
+echo "Settings (DLSS mode, preset, sharpness): $BN/KCDDLSS.ini, read at every start."

@@ -29,7 +29,7 @@ Needs game version 1.9.8 (Steam; GOG and Epic are experimental) and Windows, Lin
 - **Windows:** extract, double-click `Install-Windows.bat`.
 - **Steam Deck / Linux:** Desktop Mode, exit Steam, run `bash Install-Linux-SteamDeck.sh` in the extracted folder.
 - **Mac (Apple silicon, CrossOver 26):** quit Steam in the bottle and CrossOver, then run `bash Install-Mac.sh` in the extracted folder. The game starts at Low on a Mac, set the quality yourself.
-- **By hand:** copy the files in `install\` (and the .dll files in `install\FrameGeneration`) into `Bin\Win64`. On Linux add the launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
+- **By hand:** copy the files in `install\` (and the .dll files in `install\FrameGeneration`) into the folder with `KingdomCome.exe`: `Bin\Win64`, on Epic `Bin\Win64MasterMasterEpicPGO`. On Linux add the launch option `WINEDLLOVERRIDES="version=n,b" %command%`.
 
 It works when `Bin\Win64\KCDDLSS.log` has a line like `dlss: CreateFeature 1920x1080 -> 3840x2160 Performance ... result 0x1`.
 

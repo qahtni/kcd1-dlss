@@ -26,7 +26,21 @@ KNOWN="@KNOWN_SHAS@"   # every library a version of this mod (either download) h
 LINE='"version"="native,builtin"'
 die() { echo; echo "ERROR: $*"; echo "Nothing more was changed."; exit 1; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
-is_game() { [ -f "$1/Bin/Win64/KingdomCome.exe" ]; }
+sub() { find "$1" -maxdepth 1 -type d -iname "$2" 2>/dev/null | head -n 1; }   # folder by name, any case (GOG has "bin")
+bin_dir() {  # the folder in Bin that holds KingdomCome.exe (its name differs: Win64, on Epic Win64MasterMasterEpicPGO)
+  # more than one: the known names win, Epic's first (some have a copy of it named Win64); the others are backups
+  local b l; b=$(sub "$1" bin); [ -n "$b" ] || return 1
+  l=$(find "$b" -mindepth 2 -maxdepth 2 -type f -iname kingdomcome.exe -printf '%h\n' 2>/dev/null | sort); [ -n "$l" ] || return 1
+  { grep -i '/win64mastermasterepicpgo$' <<< "$l"; grep -i '/win64$' <<< "$l"; echo "$l"; } | head -n 1
+}
+is_game() { bin_dir "$1" >/dev/null; }
+heroic_dirs() {  # install folders of the Epic and GOG games in Heroic (native and Flatpak)
+  local c
+  for c in "$HOME/.config/heroic" "$HOME/.var/app/com.heroicgameslauncher.hgl/config/heroic"; do
+    cat "$c/legendaryConfig/legendary/installed.json" "$c/gog_store/installed.json" 2>/dev/null |
+      grep -oE '"install_path"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/^.*:[[:space:]]*"//; s/"$//'
+  done
+}
 steam_libs() {
   local r
   for r in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root" \
@@ -39,7 +53,9 @@ find_game() {
   local d lib
   for d in "$SELF" "$SELF/../.."; do is_game "$d" && { (cd "$d" && pwd -P); return; }; done
   steam_libs | while IFS= read -r lib; do d=$lib/steamapps/common/KingdomComeDeliverance; is_game "$d" && (cd "$d" && pwd -P); done
-  find "$HOME/Games" -maxdepth 6 -type f -path '*/Bin/Win64/KingdomCome.exe' 2>/dev/null | sed 's|/Bin/Win64/KingdomCome.exe$||'
+  heroic_dirs | while IFS= read -r d; do is_game "$d" && (cd "$d" && pwd -P); done
+  find "$HOME/Games" -maxdepth 6 -type f -ipath '*/bin/*/kingdomcome.exe' -printf '%h\n' 2>/dev/null |
+    while IFS= read -r d; do d=$(dirname "$(dirname "$d")"); is_game "$d" && (cd "$d" && pwd -P); done
 }
 steam_roots() {
   local r
@@ -85,7 +101,7 @@ prefix_busy() {
 SELF=$(cd "$(dirname "$0")" && pwd -P)
 echo "DLSS for Kingdom Come: Deliverance @VERSION@ - uninstall"
 if [ $# -ge 1 ]; then
-  is_game "$1" || die "No Kingdom Come: Deliverance in $1 (it needs Bin/Win64/KingdomCome.exe)."
+  is_game "$1" || die "No Kingdom Come: Deliverance in $1 (it is the folder with Bin, Data and Engine)."
   GAME=$(cd "$1" && pwd -P)
 else
   mapfile -t found < <(find_game | awk '!seen[$0]++')
@@ -94,19 +110,19 @@ else
   GAME=${found[0]}
 fi
 echo "Game folder: $GAME"
-B=$GAME/Bin/Win64
+B=$(bin_dir "$GAME"); BN=${B#"$GAME"/}
 pgrep -f '[K]ingdomCome\.exe' >/dev/null && die "The game is running. Close it first."
 
-rm -f "$B/KCDDLSS.asi" "$B/KCDDLSS.ini" "$B/KCDDLSS.log" "$B/KCDDLSS.cmd" "$B"/KCDDLSS_*.ppm && echo "Mod: Bin/Win64/KCDDLSS.asi and its settings removed."
+rm -f "$B/KCDDLSS.asi" "$B/KCDDLSS.ini" "$B/KCDDLSS.log" "$B/KCDDLSS.cmd" "$B"/KCDDLSS_*.ppm && echo "Mod: $BN/KCDDLSS.asi and its settings removed."
 HADOPTI=0; [ -e "$B/OptiScaler.dll" ] && HADOPTI=1
 for e in $KNOWN; do f=${e%%:*}; [ -e "$B/$f" ] && [ "$(sha "$B/$f")" = "${e#*:}" ] && rm -f "$B/$f"; done
 [ -e "$B/nvngx_dlss.dll" ] || rm -f "$B/NVIDIA-DLSS-LICENSE.txt"
 rm -rf "$B/KCDDLSS-Licenses"
 if [ $HADOPTI = 1 ] && [ ! -e "$B/OptiScaler.dll" ]; then
   rm -rf "$B/OptiScaler.ini" "$B/OptiScaler.log" "$B/libxess.dll" "$B/libxess_dx11.dll" "$B/libxell.dll" "$B/amd_fidelityfx_dx12.dll" \
-         "$B/amd_fidelityfx_upscaler_dx12.dll" "$B/amd_fidelityfx_vk.dll" "$B/OptiScaler-Licenses" "$B/D3D12_Optiscaler" && echo "OptiScaler: its files removed from Bin/Win64."
+         "$B/amd_fidelityfx_upscaler_dx12.dll" "$B/amd_fidelityfx_vk.dll" "$B/OptiScaler-Licenses" "$B/D3D12_Optiscaler" && echo "OptiScaler: its files removed from $BN."
 fi
-echo "Libraries: DLSS and frame generation files of this mod removed from Bin/Win64."
+echo "Libraries: DLSS and frame generation files of this mod removed from $BN."
 for f in $(printf '%s\n' $KNOWN | cut -d: -f1 | sort -u); do [ -e "$B/$f" ] && echo "  $f is not a file this mod installs. Left alone."; done
 for MODS in "$GAME/Mods" "$GAME/mods"; do
   [ -d "$MODS/KCDDLSS" ] && rm -rf "$MODS/KCDDLSS" && echo "Menu: Mods/KCDDLSS removed."
@@ -117,11 +133,11 @@ LOADER_GONE=0
 if [ ! -e "$B/version.dll" ]; then
   echo "Loader: no version.dll there."; LOADER_GONE=1
 elif [ "$(sha "$B/version.dll")" != "$UAL_SHA" ]; then
-  echo "Loader: Bin/Win64/version.dll is not the file this mod installs. Left alone."
+  echo "Loader: $BN/version.dll is not the file this mod installs. Left alone."
 elif [ -n "$(find "$B" "$B/scripts" "$B/plugins" -maxdepth 1 -iname '*.asi' 2>/dev/null | head -n 1)" ]; then
-  echo "Loader: another .asi plugin is still in Bin/Win64. version.dll left in place for it."
+  echo "Loader: another .asi plugin is still in $BN. version.dll left in place for it."
 else
-  rm -f "$B/version.dll" "$B/Ultimate-ASI-Loader-LICENSE.txt" && echo "Loader: Bin/Win64/version.dll removed."; LOADER_GONE=1
+  rm -f "$B/version.dll" "$B/Ultimate-ASI-Loader-LICENSE.txt" && echo "Loader: $BN/version.dll removed."; LOADER_GONE=1
 fi
 
 if [ $LOADER_GONE = 1 ]; then

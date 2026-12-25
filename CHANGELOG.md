@@ -14,6 +14,7 @@
 - DLSS works in a plain window. Until now the window shrank to the render size and DLSS never ran.
 - OptiScaler on AMD cards: the game's NVIDIA library was loaded and started again at every call, because OptiScaler provides it under another file name. The plugin now tells the game that it is running already: 99.7 instead of 87 fps in a town, limited by the processor (RX 9070 XT, Linux, 4K Performance).
 - The water flash fix no longer depends on the `Exec` line. Cut: `BlackMs`, `Quality`, the `kick` command, the development commands in the shipped build.
+- Installers: they look for `KingdomCome.exe` in every folder of `Bin` and ask Steam, GOG and Epic (on Linux Heroic) where the game is. Before, the Epic version (`Bin\Win64MasterMasterEpicPGO`) was never found.
 - Installers: an update replaces the mod's own DLSS, OptiScaler and frame generation files; your own versions stay. The uninstaller of either download removes the files of both. Steam libraries in folders with non-English letters are found. `KCDDLSS-Report.bat` stays in the game folder.
 
 ## 1.1.0 (2026-12-24)
