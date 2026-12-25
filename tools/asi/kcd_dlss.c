@@ -1576,9 +1576,11 @@ static int probe_stats(const BYTE *p, UINT pitch, int *mr, int *mg, int *mb)
     *mr = (int)(sr / n); *mg = (int)(sg / n); *mb = (int)(sb / n);
     return blue * 100 / n;
 }
-static void dump_ppm(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT w, UINT h, const WCHAR *tag, int bgra)   /* 8-bit RGBA/BGRA staging texture -> KCDDLSS_<tag>.ppm */
+static BYTE half8(WORD h) { int e = (h >> 10) & 31; return (BYTE)((h & 0x8000) || !e ? 0 : e >= 15 ? 255 : ((1024 + (h & 1023)) * 255) >> (25 - e)); }   /* 0..1 -> 0..255, brighter = 255 */
+static void dump_ppm(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT w, UINT h, const WCHAR *tag, int bgra)   /* 8-bit RGBA/BGRA or 16-bit float staging texture -> KCDDLSS_<tag>.ppm */
 {
-    D3D11_MAPPED_SUBRESOURCE m; WCHAR path[MAX_PATH + 48]; HANDLE f; char hdr[48], num[12]; DWORD wr; UINT y, x; BYTE *row; int r0 = bgra ? 2 : 0, b0 = bgra ? 0 : 2;
+    D3D11_TEXTURE2D_DESC td; D3D11_MAPPED_SUBRESOURCE m; WCHAR path[MAX_PATH + 48]; HANDLE f; char hdr[48], num[12]; DWORD wr; UINT y, x; BYTE *row; int r0 = bgra ? 2 : 0, b0 = bgra ? 0 : 2;
+    ID3D11Texture2D_GetDesc(tex, &td);
     if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)tex, 0, D3D11_MAP_READ, 0, &m))) return;
     path[0] = 0; wcat(path, MAX_PATH + 48, g_dir); wcat(path, MAX_PATH + 48, L"\\KCDDLSS_"); wcat(path, MAX_PATH + 48, tag); wcat(path, MAX_PATH + 48, L".ppm");
     f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1588,7 +1590,8 @@ static void dump_ppm(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT w, UIN
     row = VirtualAlloc(NULL, w * 3, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (row) for (y = 0; y < h; y++) {
         const BYTE *src = (const BYTE *)m.pData + y * m.RowPitch;
-        for (x = 0; x < w; x++) { row[x * 3] = src[x * 4 + r0]; row[x * 3 + 1] = src[x * 4 + 1]; row[x * 3 + 2] = src[x * 4 + b0]; }
+        if (td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) for (x = 0; x < w * 3; x++) row[x] = half8(((const WORD *)src)[x / 3 * 4 + x % 3]);
+        else for (x = 0; x < w; x++) { row[x * 3] = src[x * 4 + r0]; row[x * 3 + 1] = src[x * 4 + 1]; row[x * 3 + 2] = src[x * 4 + b0]; }
         WriteFile(f, row, w * 3, &wr, NULL);
     }
     if (row) VirtualFree(row, 0, MEM_RELEASE);
@@ -1602,7 +1605,7 @@ static void dump_frame(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Resour
     ID3D11Texture2D *st = NULL; D3D11_TEXTURE2D_DESC od; int bgra;
     g_dump_req = 0;
     bgra = (cd->Format == 87 || cd->Format == 88 || cd->Format == 90 || cd->Format == 91);   /* B8G8R8A8 UNORM/UNORM_SRGB, TYPELESS */
-    if (!(cd->Format == 27 || cd->Format == 28 || cd->Format == 29 || bgra)) {   /* 27 = R8G8B8A8_TYPELESS (the game's colour target) */ LOG(log_s("dump: colour format "); log_u(cd->Format); log_s(" is not 8-bit RGBA/BGRA: not dumped")); return; }
+    if (!(cd->Format == 27 || cd->Format == 28 || cd->Format == 29 || cd->Format == DXGI_FORMAT_R16G16B16A16_FLOAT || bgra)) {   /* 27 = R8G8B8A8_TYPELESS (the game's colour target), 16-bit float with KCDHDR (its output is still squeezed) */ LOG(log_s("dump: colour format "); log_u(cd->Format); log_s(" is not 8-bit RGBA/BGRA: not dumped")); return; }
     if (probe_tex(dev, cd->Width, cd->Height, cd->Format, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, &st)) {
         ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)st, col_res); dump_ppm(ctx, st, cd->Width, cd->Height, L"in", bgra); REL(st);
     } else LOG(log_s("dump: staging texture for the input failed"));

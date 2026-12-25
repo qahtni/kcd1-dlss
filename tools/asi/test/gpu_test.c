@@ -86,6 +86,9 @@ static void test_hdr(void)
         if (f >= 1) over++; if (m < 0.85f && (f > a * 0.701f + 0.0001f || f < a * 0.699f - 0.0001f)) low++; if (a > 0.01f && d / a > worst) worst = d / a; if (d > a * 0.02f + 0.0005f) bad++; if (a > top) top = a;
         if (x && c == 0 && half(t_u[(y * W + x - 1) * 4]) > u) wrong++;
     }
+#ifdef KCDDLSS_DEBUG
+    T(half8(0x3c00) == 255 && half8(0x4900) == 255 && half8(0x3800) == 127 && half8(0x3400) == 63 && half8(0xbc00) == 0 && half8(0) == 0 && half8(0x3bff) == 254);
+#endif
     T(over == 0); T(low == 0); T(bad == 0); T(wrong == 0); T(top > 20);
     t_out("note  gpu: HDR there and back, brightest "); t_num((int)top); t_out(", largest difference "); t_num((int)(worst * 10000)); t_out(" / 10000\n");
     /* a sharp edge between 0.5 and 12: the sharpened sides stay between them */
