@@ -74,8 +74,9 @@ if exist "%B%\KCDDLSS.ini" (
 @STD@:dlssdone
 @STD@rem Coming from the OptiScaler download: its line in the settings would keep NVIDIA DLSS switched off.
 @STD@set "KINI=%B%\KCDDLSS.ini"
-@STD@findstr /r /i /c:"^ *NgxDll *= *OptiScaler" "%KINI%" >nul 2>nul || goto :ngxdone
-@STD@powershell -NoProfile -ExecutionPolicy Bypass -Command "$f=$env:KINI; $t=@([IO.File]::ReadAllLines($f) | ForEach-Object { $_ -replace '^\s*(NgxDll\s*=.*)$', ';$1' }); [IO.File]::WriteAllLines($f, $t)"
+@STD@rem (PowerShell and not findstr: findstr cannot open a file when the path has letters outside English)
+@STD@powershell -NoProfile -ExecutionPolicy Bypass -Command "$f=$env:KINI; $a=[IO.File]::ReadAllLines($f); if (-not ($a -match '^\s*NgxDll\s*=\s*OptiScaler')) { exit 0 }; [IO.File]::WriteAllLines($f, @($a | ForEach-Object { $_ -replace '^\s*(NgxDll\s*=.*)$', ';$1' })); exit 5"
+@STD@if not "%ERRORLEVEL%"=="5" goto :ngxdone
 @STD@echo Settings: the mod used OptiScaler until now. This download uses NVIDIA DLSS: the NgxDll line in KCDDLSS.ini is switched off.
 @STD@echo           AMD, Intel or GeForce GTX card? Then install the OptiScaler download instead.
 @STD@:ngxdone
