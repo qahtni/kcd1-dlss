@@ -116,8 +116,6 @@ if [ -n "$FIRST" ]; then
 fi
 conf_set CX_GRAPHICS_BACKEND "$NEW"; conf_set D3DM_ENABLE_METALFX 1; conf_set DXMT_ENABLE_NVEXT 1
 echo "CrossOver: graphics $NEW, DLSS on."
-[ "$NEW" = dxmt ] && echo "NOTE: with DXMT the game closes during its start when the Steam overlay is on. Turn the overlay off for this game
-(Steam > right-click the game > Properties > General), or set the bottle's graphics to D3DMetal."
 
 # 3. The loader: Wine takes its own version.dll otherwise
 CUR=$("$WINE" --bottle "$BOTTLE" reg query "$KEY" /v version 2>/dev/null | tr -d '\r' | awk '$1 == "version" { print $3 }')

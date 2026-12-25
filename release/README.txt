@@ -123,15 +123,16 @@ Properties > General > Launch Options. For a game somewhere else:
 @STD@  Mac's video memory. Set Settings > Graphics Settings > Overall image
 @STD@  quality yourself.
 @STD@- For the full Retina resolution switch on "High Resolution Mode" for the
-@STD@  bottle in CrossOver. MacBook Air M5, 2940x1912, High, in a village: 16 fps
-@STD@  native, 26 Quality, 37 Performance. Ultra Performance is not faster there,
-@STD@  the processor is the limit.
+@STD@  bottle in CrossOver. MacBook Air M5, 2940x1912, High, in a village: 19 fps
+@STD@  native, 39 Performance.
+@STD@- A Mac without a fan gets slower when it is hot. The same MacBook Air after
+@STD@  10 minutes and more, flying over the whole map: 28 fps Quality, 32
+@STD@  Performance, 38 Ultra Performance.
 @STD@- Frame generation is not available, and the DLSS Model row changes nothing
 @STD@  (MetalFX has one model).
 @STD@- OptiScaler is not needed.
-@STD@- DXMT works too, but only with the Steam overlay off for this game (right-
-@STD@  click the game > Properties > General): with it on the game closes during
-@STD@  its start.
+@STD@- DXMT works too, and as fast. DXMT before 0.81 lacks a function the Steam
+@STD@  overlay needs, so the game closes at its start; the mod adds it.
 @STD@
 INSTALL BY HAND (NO SCRIPT)
 To open the game folder: in Steam, right-click Kingdom Come: Deliverance >
