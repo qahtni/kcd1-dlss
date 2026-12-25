@@ -49,12 +49,29 @@ void unit_entry(void)
     /* masked compare used by the byte-patch guards */
     T(same_m(a, a, m2, 4)); T(!same_m(a, b, m2, 4)); T(same_m(a, b, m, 4));
     /* ini: defaults, then a file in the current directory */
-    T(g_cfg.invfix == 1); T(g_cfg.gifull == 1); T(g_cfg.dlss == 1); T(g_cfg.prereq == 1); T(g_cfg.saveres == 1); T(g_cfg.fg == 0); T(g_cfg.fgtype == 0); T(streq(g_cfg.exec, "fxwrap WaterRipples"));
+    T(g_cfg.invfix == 1); T(g_cfg.gifull == 1); T(g_cfg.dlss == 1); T(g_cfg.prereq == 1); T(g_cfg.saveres == 1); T(g_cfg.fg == 0); T(g_cfg.fgtype == 0); T(streq(g_cfg.exec, ""));
     g_dir[0] = L'.'; g_dir[1] = 0;
     h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     T(h != INVALID_HANDLE_VALUE); WriteFile(h, ini, sizeof ini - 1, &w, NULL); CloseHandle(h);
     cfg_load();
-    T(g_cfg.mode == 0); T(g_cfg.gifull == 2); T(g_cfg.invfix == 0); T(t_near(g_cfg.sharpness, 0.5f)); T(t_near(g_cfg.mipoff, -0.75f)); T(g_cfg.fg == 3); T(g_cfg.fgtype == 1); T(g_cfg.dlss == 1); T(streq(g_cfg.exec, "fxwrap WaterRipples"));   /* no Exec line: the built-in blue-flash fix stays */
+    T(g_cfg.mode == 0); T(g_cfg.gifull == 2); T(g_cfg.invfix == 0); T(t_near(g_cfg.sharpness, 0.5f)); T(t_near(g_cfg.mipoff, -0.75f)); T(g_cfg.fg == 3); T(g_cfg.fgtype == 1); T(g_cfg.dlss == 1); T(streq(g_cfg.exec, ""));   /* no Exec line: the built-in blue-flash fix stays */
+    /* saving a choice: a locked file is left alone, a big one keeps its end, a byte order mark stays in front */
+    { static char big[20000]; char *r; DWORD rn, re; int k; static const char bom[] = "\xef\xbb\xbfMode = Balanced\r\n";
+      h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL); T(h != INVALID_HANDLE_VALUE);
+      ini_save_key("Mode", "mode", "Quality"); CloseHandle(h);
+      r = ini_read(&rn, &re); T(r != NULL && rn == sizeof ini - 1 && same((const BYTE *)r, (const BYTE *)ini, rn)); if (r) VirtualFree(r, 0, MEM_RELEASE);
+      for (k = 0; k < (int)sizeof big; k++) big[k] = k % 50 == 48 ? '\r' : k % 50 == 49 ? '\n' : k % 50 ? 'x' : ';';
+      h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); WriteFile(h, big, sizeof big, &w, NULL); WriteFile(h, "Mode = Balanced", 15, &w, NULL); CloseHandle(h);
+      cfg_load(); T(g_cfg.mode == 1); ini_save_key("Mode", "mode", "Quality"); r = ini_read(&rn, &re); T(r != NULL && rn == sizeof big + 14 && same((const BYTE *)r, (const BYTE *)big, sizeof big)); if (r) VirtualFree(r, 0, MEM_RELEASE);
+      cfg_load(); T(g_cfg.mode == 2);
+      h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); WriteFile(h, bom, sizeof bom - 1, &w, NULL); CloseHandle(h);
+      cfg_load(); T(g_cfg.mode == 1); ini_save_key("Mode", "mode", "DLAA"); r = ini_read(&rn, &re); T(r != NULL && rn == 16 && (BYTE)r[0] == 0xef && r[3] == 'M'); if (r) VirtualFree(r, 0, MEM_RELEASE);
+      cfg_load(); T(g_cfg.mode == 6); T(GetFileAttributesW(L".\\KCDDLSS.ini.new") == INVALID_FILE_ATTRIBUTES);
+      DeleteFileW(L".\\KCDDLSS.ini"); ini_save_key("Mode", "mode", "Quality"); cfg_load(); T(g_cfg.mode == 2);
+      h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); WriteFile(h, ini, sizeof ini - 1, &w, NULL); CloseHandle(h); cfg_load(); }
+    /* no user name in the log */
+    { static const struct { const WCHAR *in; const char *out; } P[] = { { L"C:\\Users\\Jan Novak\\Desktop\\a.dll", "C:\\Users\\*\\Desktop\\a.dll" }, { L"Z:\\home\\jan\\x", "Z:\\home\\*\\x" }, { L"Z:\\run\\media\\jan\\SSD\\y", "Z:\\run\\media\\*\\SSD\\y" }, { L"c:/users/jan", "c:/users/*" }, { L"D:\\Games\\KCD", "D:\\Games\\KCD" }, { L"C:\\Users\\", "C:\\Users\\" } };
+      for (i = 0; i < 6; i++) { DWORD keep = g_len; g_len = 0; log_w(P[i].in); g_line[g_len] = 0; T(streq(g_line, P[i].out)); g_len = keep; } }
     /* Steam Deck hardware check: this machine is not one; with the registry strings of a Deck it is, and GIFullRes 1 turns off (2 stays) */
     deck_detect(); T(g_deck == 0);
     { static const char K[] = "HARDWARE\\DESCRIPTION\\System\\BIOS"; char mf0[48] = "", pn0[48] = ""; DWORD sz;

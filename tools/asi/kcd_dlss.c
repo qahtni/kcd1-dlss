@@ -65,7 +65,7 @@ static WCHAR g_dir[MAX_PATH + 8];          /* folder of the plugin (Bin\Win64), 
 /* KCDDLSS.ini next to the plugin: Key = Value per line. Defaults below. */
 /* mode: -1 Auto (the game's resolution decides), else the NGX PerfQuality value (0 Performance, 1 Balanced, 2 Quality, 3 UltraPerformance, 4 UltraQuality [0.7.4: 0.83 render scale, factor table only], 5 Native = off, 6 DLAA [1.0.0: DLSS at the output size, created as PerfQuality 5]);
  * preset: 0 Transformer, 1 CNN, 2 Default, 3 one letter (preset_val) for every mode; mipoff: added to log2(render/native) (NVIDIA/AMD -1.0, Intel 0) */
-static struct { int mipbias, objectmv, probe, quality, jitter, velpatch, dlss, mode, preset, preset_val, blackms, prereq, gifull, menurows, saveres, invfix; float sharpness, mipoff; char exec[512]; WCHAR ngxdll[64]; int deckdone; int fg, fgml, fgtype; } g_cfg = { 1, 1, 1, -1, 1, 1, 1, -1, 0, 0, 0, 1, 1, 1, 1, 1, 0.0f, -1.0f, "fxwrap WaterRipples", L"", 0, 0, 0, 0 };   /* Exec default = the blue-flash fix (was an ini line up to BETA 5) */   /* BlackMs 0 since 0.7.1: the menu fades by itself (user 2026-11-08) */
+static struct { int mipbias, objectmv, probe, quality, jitter, velpatch, dlss, mode, preset, preset_val, blackms, prereq, gifull, menurows, saveres, invfix; float sharpness, mipoff; char exec[512]; WCHAR ngxdll[64]; int deckdone; int fg, fgml, fgtype; } g_cfg = { 1, 1, 1, -1, 1, 1, 1, -1, 0, 0, 0, 1, 1, 1, 1, 1, 0.0f, -1.0f, "", L"", 0, 0, 0, 0 };   /* BlackMs 0 since 0.7.1: the menu fades by itself (user 2026-11-08) */
 static int g_log_open;
 static int g_vdil = -1;   /* 0.8.2: VelocityDilate (-1 auto by render height, 0 off, 1..4 pixels), see the MV pass */
 static int g_log_temp;   /* 0.8.1: the log went to %TEMP% because the plugin folder is not writable */
@@ -89,7 +89,24 @@ static void log_u(DWORD v)
     while (i && g_len < sizeof g_line - 2) g_line[g_len++] = t[--i];
 }
 static void log_i(int v) { if (v < 0) { log_s("-"); v = -v; } log_u((DWORD)v); }
-static void log_w(const WCHAR *s) { while (*s && g_len < sizeof g_line - 2) g_line[g_len++] = (*s < 128) ? (char)*s : '?', s++; }
+static int path_user(const WCHAR *s)   /* s is at "\\Users\\", "\\home\\" or "\\run\\media\\" (the last two: Wine's Z:): length of that part, the next one is somebody's name */
+{
+    static const char *const d[3] = { "/users/", "/home/", "/run/media/" }; int i, j;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; d[i][j]; j++) { WCHAR c = s[j]; if (c == '\\') c = '/'; else if (c >= 'A' && c <= 'Z') c += 32; if (c != (WCHAR)d[i][j]) break; }
+        if (!d[i][j]) return j;
+    }
+    return 0;
+}
+static void log_w(const WCHAR *s)   /* players post this log: the name in "C:\Users\NAME" becomes * */
+{
+    int k = 0, n;
+    while (*s && g_len < sizeof g_line - 2) {
+        if (!k && (*s == '\\' || *s == '/') && (n = path_user(s)) != 0) k = n;
+        g_line[g_len++] = (*s < 128) ? (char)*s : '?'; s++;
+        if (k && !--k && *s) { while (*s && *s != '\\' && *s != '/') s++; if (g_len < sizeof g_line - 2) g_line[g_len++] = '*'; }
+    }
+}
 static void game_log(const char *line, int len);
 static void log_end(void)
 {
@@ -247,16 +264,27 @@ static void platform_apply(void)   /* after the ini; again at the first device (
     if (g_cfg.fg && !g_mac_fg) { g_cfg.fg = 0; LOGC(log_s("mac: frame generation is not available on a Mac: off")); }
 }
 static int fg_parse(const char *w) { int n = ci_eq(w, "on") ? 2 : (int)parse_num(w); return n <= 0 ? 0 : n == 1 ? 2 : n > 6 ? 6 : n; }
+static void ini_path(WCHAR *path, const WCHAR *file) { path[0] = 0; wcat(path, MAX_PATH + 40, g_dir); wcat(path, MAX_PATH + 40, file); }
+static char *ini_read(DWORD *n, DWORD *err)   /* the whole KCDDLSS.ini plus a zero; free with VirtualFree. NULL: *err says why */
+{
+    WCHAR path[MAX_PATH + 40]; HANDLE h; DWORD size; char *buf; int ok;
+    *n = 0; *err = 0; ini_path(path, L"\\KCDDLSS.ini");
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { *err = GetLastError(); return NULL; }
+    size = GetFileSize(h, NULL);
+    if (size > (1u << 20)) { CloseHandle(h); *err = ERROR_FILE_TOO_LARGE; return NULL; }
+    buf = VirtualAlloc(NULL, (SIZE_T)size + 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);   /* zero-filled */
+    ok = buf && ReadFile(h, buf, size, n, NULL) && *n == size;
+    if (!ok) { *err = GetLastError(); if (!*err) *err = ERROR_READ_FAULT; if (buf) VirtualFree(buf, 0, MEM_RELEASE); buf = NULL; *n = 0; }
+    CloseHandle(h);
+    return buf;
+}
 static void cfg_load(void)
 {
-    WCHAR path[MAX_PATH + 40]; HANDLE h; static char buf[8192]; DWORD n = 0; char *line, *end, *eq, *v, *k; int i;   /* the shipped ini is about 4.6 KB */
-    path[0] = 0; wcat(path, MAX_PATH + 40, g_dir); wcat(path, MAX_PATH + 40, L"\\KCDDLSS.ini");
-    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) { LOG(log_s("config: no KCDDLSS.ini, defaults (MipBias 1, ObjectMV 1, Probe 1, Quality auto, Sharpness 0)")); deck_first_run(); return; }
-    if (!ReadFile(h, buf, sizeof buf - 1, &n, NULL)) n = 0;
-    CloseHandle(h);
-    buf[n] = 0;
-    for (line = buf; *line; line = end) {
+    DWORD n = 0, err; char *buf = ini_read(&n, &err), *line, *end, *eq, *v, *k; int i;
+    if (!buf && err != ERROR_FILE_NOT_FOUND) LOGC(log_s("config: KCDDLSS.ini cannot be read (error "); log_u(err); log_s("): using the defaults"));
+    if (!buf) { LOG(log_s("config: no KCDDLSS.ini, defaults (MipBias 1, ObjectMV 1, Probe 1, Quality auto, Sharpness 0)")); deck_first_run(); return; }
+    for (line = buf + (n >= 3 && (BYTE)buf[0] == 0xef && (BYTE)buf[1] == 0xbb && (BYTE)buf[2] == 0xbf ? 3 : 0); *line; line = end) {
         end = line; while (*end && *end != '\n') end++;
         if (*end) *end++ = 0;
         k = line; while (*k == ' ' || *k == '\t') k++;
@@ -294,6 +322,7 @@ static void cfg_load(void)
         else if (ci_eq(k, "ngxdll")) { const char *w = cfg_word(v); int j = 0; while (w[j] && j < 63) { g_cfg.ngxdll[j] = (WCHAR)(unsigned char)w[j]; j++; } g_cfg.ngxdll[j] = 0; }
         else if (ci_eq(k, "exec")) { int j = 0; while (*v == ' ' || *v == '\t') v++; while (v[j] && v[j] != '\r' && j < (int)sizeof g_cfg.exec - 1) { g_cfg.exec[j] = v[j]; j++; } g_cfg.exec[j] = 0; }
     }
+    VirtualFree(buf, 0, MEM_RELEASE);
     if (!DBG) g_cfg.probe = 0;   /* the probe exists in the debug build only */
     deck_first_run();
     LOG(log_s("config: KCDDLSS.ini MipBias "); log_i(g_cfg.mipbias); log_s(", ObjectMV "); log_i(g_cfg.objectmv); log_s(", Probe "); log_i(g_cfg.probe);
@@ -2541,26 +2570,32 @@ static int key_at(const char *buf, int k, const char *key)   /* "Key" at buf[k],
 }
 static void ini_save_key(const char *key, const char *lkey, const char *name)   /* rewrite "Key = name" in KCDDLSS.ini (lkey = key in lower case) */
 {
-    static char buf[8192], out[8192 + 64]; WCHAR path[MAX_PATH + 40]; HANDLE h; DWORD n = 0, w; int i = 0, o = 0, done = 0;
-    path[0] = 0; wcat(path, MAX_PATH + 40, g_dir); wcat(path, MAX_PATH + 40, L"\\KCDDLSS.ini");
-    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h != INVALID_HANDLE_VALUE) { if (!ReadFile(h, buf, sizeof buf - 1, &n, NULL)) n = 0; CloseHandle(h); }
-    buf[n] = 0;
+    WCHAR path[MAX_PATH + 40], tmp[MAX_PATH + 40]; HANDLE h; DWORD n = 0, w = 0, err; int i = 0, o = 0, done = 0, ok, j; char *buf, *out; const char *t;
+    ini_path(path, L"\\KCDDLSS.ini"); ini_path(tmp, L"\\KCDDLSS.ini.new");
+    buf = ini_read(&n, &err);
+    if (!buf && err != ERROR_FILE_NOT_FOUND) { LOGC(log_s("menu: KCDDLSS.ini cannot be read (error "); log_u(err); log_s("), "); log_s(key); log_s(" = "); log_s(name); log_s(" is not saved")); return; }   /* never write a file whose text we do not have */
+    out = VirtualAlloc(NULL, (SIZE_T)n + 256, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!out) { if (buf) VirtualFree(buf, 0, MEM_RELEASE); return; }
     while (i < (int)n) {
-        int ls = i, k = i, e; while (buf[k] == ' ' || buf[k] == '\t') k++;
-        e = i; while (e < (int)n && buf[e] != '\n') e++;                      /* e = end of line (at '\n' or n) */
+        int ls = i, k = i, e; if (!i && n >= 3 && (BYTE)buf[0] == 0xef && (BYTE)buf[1] == 0xbb && (BYTE)buf[2] == 0xbf) { while (i < 3) out[o++] = buf[i++]; ls = k = 3; }   /* byte order mark: stays in front */
+        while (buf[k] == ' ' || buf[k] == '\t') k++;
+        e = ls; while (e < (int)n && buf[e] != '\n') e++;                     /* e = end of line (at '\n' or n) */
         if (!done && key_at(buf, k, lkey)) {
-            int j; const char *t = key; while (*t) out[o++] = *t++; out[o++] = ' '; out[o++] = '='; out[o++] = ' '; for (j = 0; name[j]; j++) out[o++] = name[j];
+            t = key; while (*t) out[o++] = *t++; out[o++] = ' '; out[o++] = '='; out[o++] = ' '; for (j = 0; name[j]; j++) out[o++] = name[j];
             if (e > ls && buf[e - 1] == '\r') out[o++] = '\r';
             done = 1;
-        } else { int j; for (j = ls; j < e; j++) out[o++] = buf[j]; }
+        } else for (j = ls; j < e; j++) out[o++] = buf[j];
         if (e < (int)n) out[o++] = '\n';
         i = e + 1;
     }
-    if (!done) { int j; const char *t = key; if (o && out[o - 1] != '\n') { out[o++] = '\r'; out[o++] = '\n'; } while (*t) out[o++] = *t++; out[o++] = ' '; out[o++] = '='; out[o++] = ' '; for (j = 0; name[j]; j++) out[o++] = name[j]; out[o++] = '\r'; out[o++] = '\n'; }
-    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) { LOG(log_s("menu: KCDDLSS.ini not writable, "); log_s(key); log_s(" not saved")); return; }
-    WriteFile(h, out, (DWORD)o, &w, NULL); CloseHandle(h);
+    if (!done) { t = key; if (o && out[o - 1] != '\n') { out[o++] = '\r'; out[o++] = '\n'; } while (*t) out[o++] = *t++; out[o++] = ' '; out[o++] = '='; out[o++] = ' '; for (j = 0; name[j]; j++) out[o++] = name[j]; out[o++] = '\r'; out[o++] = '\n'; }
+    /* a new file, then swapped in: a crash or a full disk leaves the old settings, not half of them */
+    h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok = h != INVALID_HANDLE_VALUE;
+    if (ok) { ok = WriteFile(h, out, (DWORD)o, &w, NULL) && w == (DWORD)o; CloseHandle(h); if (ok) ok = MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING); if (!ok) DeleteFileW(tmp); }
+    if (buf) VirtualFree(buf, 0, MEM_RELEASE);
+    VirtualFree(out, 0, MEM_RELEASE);
+    if (!ok) { LOGC(log_s("menu: KCDDLSS.ini cannot be written, "); log_s(key); log_s(" = "); log_s(name); log_s(" is not saved")); return; }
     LOG(log_s("menu: KCDDLSS.ini "); log_s(key); log_s(" = "); log_s(name); log_s(" saved"));
 }
 static void ini_save_mode(int mode)
@@ -2838,6 +2873,7 @@ static void cvars_exec_once(void)
     prereq_apply("init");
     LOG(log_s("exec(init): renderer AA mode copy "); log_i(WH(A_AA_MODE) ? *(int *)WH(A_AA_MODE) : -1); log_s(" (0 = the game's SMAA/TAA is off, DLSS does the AA)"));
     g_startup_done = 1;
+    fx_set("WaterRipples", 2, "init");   /* the blue flash in water; up to 1.1.0 the default of the ini's Exec line, so a player's own line switched it off */
     if (g_cfg.exec[0]) exec_commands(g_cfg.exec, "ini");
     if (g_cfg.mode == -1) {   /* 0.8.2 (BUG-7): Auto left the game's resolution alone, so with the game at the output resolution no frame was ever upscaled and the log only said "waiting" */
         LOGC(log_s("config: Mode = Auto is no longer a startup setting: using Quality (pick another in Graphics > Advanced; the ini is updated then)"));
@@ -2981,7 +3017,7 @@ static void frame_tick(void)
         } else { g_kicked = 2; LOG(log_s("display: stretch failing after the native-res switch, but no window found for the kick")); }
     }
     if (g_startup_done) {
-        if (g_fx_pending && fx_scan()) { g_fx_pending = 0; LOG(log_s("exec(ini): post effects ready now, Exec line re-run")); exec_commands(g_cfg.exec, "ini"); }
+        if (g_fx_pending && fx_scan()) { g_fx_pending = 0; LOG(log_s("exec(init): post effects ready now")); fx_set("WaterRipples", 2, "init"); if (g_cfg.exec[0]) exec_commands(g_cfg.exec, "ini"); }
         cmdfile_poll(); watchdog(); dlssmode_register(); dlssmode_poll(); dlsspreset_poll(); gi_poll(); fg_poll();
     }
 }
