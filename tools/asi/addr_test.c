@@ -20,6 +20,7 @@ static int t_readable(const void *p, SIZE_T n)
 }
 #define ADDR_READABLE(p, n) t_readable((p), (SIZE_T)(n))
 #include "addr_resolve.h"
+#include "nvapi_fix.h"
 
 static BYTE *map_dll(const char *path)
 {
@@ -106,6 +107,9 @@ int main(int argc, char **argv)
     { unsigned k, j, lines = 0;   /* ids the plugin would list in its log (unresolved, or a witness that did not vote for the result) */
       for (k = 0; k < A_COUNT; k++) { int all = out[k] != NULL; for (j = 0; j < ADDR_TAB_N; j++) if (addr_tab[j].id == k && er[j].target != out[k]) all = 0; if (!all) { lines++; printf("  witness missing/disagreeing: %s\n", addr_name[k]); } }
       printf("  plugin log would show %u per-id line(s)\n", lines); }
+    { NvApi a, b; BYTE old = base[0x3d580]; DWORD pr; int f1 = nv_find(base, &a), f2;
+      CHECK(f1 && (ULONG_PTR)(a.init - base) == 0x3d580u && (ULONG_PTR)(a.gone - base) == 0x2f5e3b0u && (ULONG_PTR)((BYTE *)a.uses - base) == 0x2f5e3a0u, "nvapi: start function, byte and counter");
+      VirtualProtect(base + 0x3d580, 1, PAGE_EXECUTE_READWRITE, &pr); base[0x3d580] = 0x90; f2 = nv_find(base, &b); base[0x3d580] = old; CHECK(!f2, "nvapi: no second place looks like it"); }
     if (!stub) { CHECK(match == A_COUNT, "all %u ids resolve to addr_steam_rva", A_COUNT); }
     { IMAGE_NT_HEADERS64 *nt = (IMAGE_NT_HEADERS64 *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
       printf("image stamp 0x%08lx size 0x%08lx; table expects 0x%08x / 0x%08x\n", (unsigned long)nt->FileHeader.TimeDateStamp, (unsigned long)nt->OptionalHeader.SizeOfImage, ADDR_STEAM_STAMP, ADDR_STEAM_IMAGE); }

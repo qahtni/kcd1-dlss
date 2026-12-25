@@ -136,6 +136,14 @@ static void test_page(void)
 static float t_view[16], t_projm[16];
 static void cam_ride(float speed, float dt, int n) { float d[3] = { 0 }; int k; for (k = 0; k < 16; k++) g_prev_view[k] = t_view[k] = k % 5 == 0; memset(t_projm, 0, 64); t_projm[5] = 1.7f; memcpy(g_prev_proj, t_projm, 64); cam_cut(t_view, t_projm, NULL, dt); d[0] = speed * dt; while (n--) EQ(cam_cut(t_view, t_projm, d, dt), 0); }
 static int cam_step(float x, float y, float z, float dt) { float d[3]; d[0] = x; d[1] = y; d[2] = z; return cam_cut(t_view, t_projm, d, dt); }
+static int nv_r, nv_calls, nv_uses; static BYTE nv_gone;
+static int nv_init(void **h) { (void)h; nv_calls++; if (nv_r == 0 || nv_r == -14) nv_uses++; return nv_r; }
+static void t_nvapi(void)
+{
+    NvApi a = { (BYTE *)(void *)nv_init, &nv_gone, &nv_uses };
+    nv_r = 0; EQ(nv_check(&a), 0); EQ(nv_uses, 0); EQ(nv_gone, 0); nv_r = -14; EQ(nv_check(&a), 0); EQ(nv_uses, 0); EQ(nv_gone, 0);   /* NVIDIA: nothing changes */
+    nv_r = -1; EQ(nv_check(&a), -1); EQ(nv_uses, 0); EQ(nv_gone, 1); nv_calls = 0; EQ(nv_check(&a), 0); EQ(nv_calls, 0);                 /* OptiScaler on AMD */
+}
 static void t_cuts(void)
 {
     static const float DT[4] = { 0.05f, 0.033f, 0.0167f, 0.007f }; int i;
@@ -161,7 +169,7 @@ void game_entry(void)
     cv_vt[2] = cv_get; cv_vt[7] = cv_seti; cv_vt[8] = cv_setf; cv_vt[9] = cv_sets; cv_vt[10] = cv_sets; cv_vt[14] = cv_type; con_vt[CON_SLOT_REGISTERINT] = con_reg; con_vt[23] = con_get; con_vt[35] = con_exec;
     g_wh_base = renderer; WH(A_CONSOLE) = (BYTE *)&con_ptr; WH(A_RENDERER) = renderer; WH(A_FN_ATTR_SETI) = (BYTE *)pr_set; WH(A_FN_ATTR_GETI) = (BYTE *)pr_get;
     g_orig_setload = game_load; g_orig_setsave = game_save; g_cfg.prereq = 1; g_cfg.dlss = 1; g_cfg.gifull = 0; g_cfg.menurows = 1;
-    test_sizes(); test_menu(); test_page(); t_cuts();
+    test_sizes(); test_menu(); test_page(); t_cuts(); t_nvapi();
     t_out(t_fail ? "FAIL  game test: " : "ok    game test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }

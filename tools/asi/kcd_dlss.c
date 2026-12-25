@@ -3671,6 +3671,27 @@ static int size_change_due(void)   /* the game compares these in RT_BeginFrame a
     for (i = 0; i < 6; i++) { int v = cvar_int(cv[i]); if (v != last[i]) { last[i] = v; ch = 1; } }
     return ch;
 }
+#include "nvapi_fix.h"
+/* Once the renderer has long been running: start the library the way every one of the game's own calls does. If that fails it fails for the whole
+ * session, and the game may remember it. If it works (NVIDIA) only its counter goes back, as in the game's callers. */
+static int nv_check(const NvApi *n)
+{
+    void *h = NULL; int r;
+    if (*n->gone) return 0;
+    r = ((int (*)(void **))(void *)n->init)(&h);
+    if (r == 0 || r == -14) { --*n->uses; return 0; }
+    if (*n->gone) return 0;
+    *n->gone = 1; return r;
+}
+static void nv_tick(void)   /* render thread, every frame */
+{
+    static unsigned n; NvApi a; int r;
+    if (++n != 300 && n != 3000) return;
+    if (!g_wh_base || !nv_find(g_wh_base, &a)) { if (n == 300) LOG(log_s("nvapi: not found in this version of the game")); return; }
+    r = nv_check(&a);
+    if (r) LOG(log_s("nvapi: the NVIDIA library does not work here (result "); log_i(r); log_s("): the game stops looking for it at every draw"));
+    else if (n == 300) LOG(log_s(*a.gone ? "nvapi: none, the game knows" : "nvapi: works"));
+}
 static void hook_beginframe(BYTE *self)
 {
     static ID3D11DeviceContext *ctx_keep; ID3D11ShaderResourceView *dsrv;
@@ -3690,7 +3711,7 @@ static void hook_beginframe(BYTE *self)
             REL(dsrv);
         }
         if (g_reapply) { g_reapply = 0; mode_apply(g_cfg.mode, "resize"); }
-        frame_tick(); info_tick();
+        frame_tick(); info_tick(); nv_tick();
         if (g_dl.feature && size_change_due()) g_dl_stale = 1;
         if (g_dl_stale && ctx_keep && g_dl.dev) {   /* free the feature before the game's own code below resizes the targets */
             ID3D11Device *dev = NULL; ID3D11DeviceContext_GetDevice(ctx_keep, &dev);
