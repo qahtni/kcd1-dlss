@@ -7,6 +7,7 @@
 - New: `Mode = Auto`, the setting of a new install: Quality up to 7 megapixels, Performance up to 20, Ultra Performance above. An existing ini keeps its mode.
 - New: status line in the picture (`r_DLSSInfo 1`, `ShowInfo = 1`). When an upscaling mode is set and nothing can upscale, the reason shows for 20 seconds.
 - Off, or a PC without an upscaler: the game's anti-aliasing comes back, and so does a resolution of your own that the mod had replaced with the desktop's. Values of the mod no longer end up in the profile.
+- New: works with the KCDHDR plugin. Upscaling, DLAA, sharpening and frame generation (both libraries) keep the full brightness range.
 - The menu rows adapt: no DLSS Model row without NVIDIA DLSS, 3x and 4x only on a card that can do them.
 - Less processor work per frame: page checks are cached, diagnostics only run in the debug build, a value that never holds is not forced for ever.
 - Frame generation: a lost graphics device is reported to the game instead of a frozen picture; GPU waits that run out of time no longer reuse memory; off frees AMD's memory and switches NVIDIA Reflex off; generation pauses while the window changes; off and on tries again after a failure.

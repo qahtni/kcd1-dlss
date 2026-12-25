@@ -40,6 +40,15 @@ The game is D3D11 and every frame generation library needs D3D12. With `FrameGen
 - Two libraries: AMD FidelityFX (always 2x) and NVIDIA DLSS Frame Generation through Streamline (`tools/asi/fgsl.cpp`, C++ because of the headers), used when its files are there and the card can do it.
 - If anything fails while the swap chain is made, the game gets its normal one.
 
+## HDR
+
+With the KCDHDR plugin next to it the picture after the tone map has 16 bits per colour: still sRGB-encoded with 1.0 as paper white, but highlights go on to 10 and more. KCDDLSS recognises it by the texture format, every frame:
+
+- Before DLSS a small pass squeezes the picture into 0..1: everything up to 0.86 only gets the factor 0.7, highlights go smoothly into the rest, decided by the strongest channel so that colours keep their tint. DLSS and the sharpening then see values they are made for; a pass at the end is the exact way back. DLSS's own HDR mode expects linear light and is not used.
+- HDR going on or off, or a loading screen without HDR, only exchanges the output texture. DLSS itself is not started again.
+- Without frame generation KCDHDR owns the swap chain. With frame generation KCDDLSS does: it exports `KCDDLSS_OwnsSwapChain`, makes 10-bit buffers and lets KCDHDR convert both the finished picture and the one without the UI (`kcdhdr_api.h`), so the library gets both in HDR10. Windows' HDR switch is followed while the game runs.
+- KCDHDR gives the device context a function table of its own that leads through the one KCDDLSS has hooked. The plugin asks a new table with an empty call whether it leads back to it, and only hooks it if not.
+
 ## Settings the game needs
 
 At start, and again whenever the settings menu reapplies the profile, the plugin sets in memory: `r_FullscreenNativeRes 1`, `r_AntialiasingMode 0` (DLSS does the anti-aliasing), `r_MotionVectors 1`, `r_MotionBlurGBufferVelocity 1`, and with `GIFullRes = 1` the global illumination values `e_svoTI_LowSpecMode 3`, `e_svoTI_ResScaleBase 0`, `e_svoTI_ConeMaxLength 16` and `e_svoTI_DiffuseConeWidth 32`: its buffer is then a third of the render size on every preset (the game's own is 1/3 on Ultra down to 1/8 on Low, which shows as blocks at a DLSS render size). A watchdog re-forces them the same frame the menu's Apply puts the game's values back. The cvars are reached through the engine's `IConsole` interface (the game's copy of `gEnv->pConsole`, at a known offset in `WHGame.dll` 1.9.8).
