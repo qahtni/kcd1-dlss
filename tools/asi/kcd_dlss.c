@@ -3268,25 +3268,12 @@ static void cmdfile_poll(void)
 /* 0.6.5 frame tick: called from the OMSetRenderTargets hook (render thread, hundreds of times a frame, so every 64th call and at
  * most twice a second). Startup settings 6 s after the first bind if the stretch path has not run them (native boot: no stretch,
  * no dlss_frame), then the command file and the watchdog. */
-/* window <-> fullscreen in the running game: another output size. And into fullscreen the screen can stay on the last picture while the game runs on
- * (seen on Windows 11, 1.2.0 tests, also with DLSS off): minimize and restore brings it back, as after the switch at the start. */
-static void kick(DWORD now, const char *why)
+/* window <-> fullscreen in the running game: another output size */
+static void window_follow(void)
 {
-    HANDLE th;
-    g_wnd = NULL; EnumWindows(find_wnd_cb, (LPARAM)GetCurrentProcessId());
-    if (!g_wnd) { g_kicked = 2; LOG(log_s("display: "); log_s(why); log_s(", but no window found for the kick")); return; }
-    g_kicked = 1; g_kick_time = now;
-    PostMessageW(g_wnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-    LOG(log_s("display: "); log_s(why); log_s(": minimize/restore kick (swap chain reset)"));
-    th = CreateThread(NULL, 0, kick_thread, NULL, 0, NULL);
-    if (th) CloseHandle(th); else { Sleep(400); PostMessageW(g_wnd, WM_SYSCOMMAND, SC_RESTORE, 0); g_kicked = 2; }
-}
-static void window_follow(DWORD now)
-{
-    static int last = -1; static DWORD due; int v = in_window();
+    static int last = -1; int v = in_window();
     if (last >= 0 && v != last) {
         LOG(log_s("display: now "); log_s(v ? "a window" : "fullscreen"));
-        due = v || g_cfg.fg ? 0 : (now + 1200) | 1;   /* frame generation shows fullscreen as a borderless window */
         if (g_mode_ups || g_win_w) {
             void *cw = cvar_find("r_Width"), *ch = cvar_find("r_Height"); UINT w = cw ? (UINT)cvar_int(cw) : 0, h = ch ? (UINT)cvar_int(ch) : 0;
             if (!v) g_true_nw = g_true_nh = 0;        /* fullscreen: the desktop size */
@@ -3295,7 +3282,6 @@ static void window_follow(DWORD now)
         }
     }
     last = v;
-    if (due && (int)(now - due) >= 0) { due = 0; if (!in_window()) { HWND f = GetForegroundWindow(); DWORD pid = 0; if (f) GetWindowThreadProcessId(f, &pid); if (pid == GetCurrentProcessId()) kick(now, "into fullscreen"); } }
 }
 static void frame_tick(void)
 {
@@ -3306,7 +3292,7 @@ static void frame_tick(void)
     if (!t0) { t0 = now; return; }
     res_probe("tick", 0);
     if (!g_bf_on && g_reapply) { g_reapply = 0; mode_apply(g_cfg.mode, "resize"); }   /* else hook_beginframe does it */
-    if (g_wh_base && g_startup_done) window_follow(now);
+    if (g_wh_base && g_startup_done) window_follow();
     if (g_wh_base) watchdog_fast();
     if ((int)(now - last) < 500) return;
     last = now;
@@ -3314,7 +3300,14 @@ static void frame_tick(void)
     if (!g_aa_vt) aa_pin_install("tick");
     if (!g_startup_done && (int)(now - t0) >= (g_tick_ctx ? 6000 : 20000)) cvars_exec_once();   /* the context names the adapter the renderer draws on */
     if (g_startup_done && g_flipped && !g_kicked && g_dl.errs >= 3 && g_dl.frames == 0 && (int)(now - g_flip_time) > 1500 && (int)(now - g_flip_time) < 15000)   /* only for the switch at the start, not when DLSS is turned on later */ {
-        kick(now, "stretch failing after the native-res switch");
+        g_wnd = NULL; EnumWindows(find_wnd_cb, (LPARAM)GetCurrentProcessId());
+        if (g_wnd) {
+            HANDLE th; g_kicked = 1; g_kick_time = now;
+            PostMessageW(g_wnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+            LOG(log_s("display: stretch failing after the native-res switch: minimize/restore kick (swap chain reset)"));
+            th = CreateThread(NULL, 0, kick_thread, NULL, 0, NULL);
+            if (th) CloseHandle(th); else { Sleep(400); PostMessageW(g_wnd, WM_SYSCOMMAND, SC_RESTORE, 0); g_kicked = 2; }
+        } else { g_kicked = 2; LOG(log_s("display: stretch failing after the native-res switch, but no window found for the kick")); }
     }
     if (g_startup_done) {
         if (g_fx_pending && fx_scan()) { g_fx_pending = 0; LOG(log_s("exec(init): post effects ready now")); fx_set("WaterRipples", 2, "init"); if (g_cfg.exec[0]) exec_commands(g_cfg.exec, "ini"); }

@@ -10,7 +10,7 @@
 - The menu rows adapt: no DLSS Model row without NVIDIA DLSS, 3x and 4x only on a card that can do them.
 - Less processor work per frame: page checks are cached, diagnostics only run in the debug build, a value that never holds is not forced for ever.
 - Frame generation: a lost graphics device is reported to the game instead of a frozen picture; GPU waits that run out of time no longer reuse memory; off frees AMD's memory and switches NVIDIA Reflex off; generation pauses while the window changes; off and on tries again after a failure.
-- DLSS works in a plain window. Until now the window shrank to the render size and DLSS never ran. Switching from a window to fullscreen in the running game could leave the screen on the last picture; the plugin now resets the swap chain there.
+- DLSS works in a plain window. Until now the window shrank to the render size and DLSS never ran.
 - OptiScaler on AMD cards: the game's NVIDIA library was loaded and started again at every call, because OptiScaler provides it under another file name. The plugin now tells the game that it is running already: 99.7 instead of 87 fps in a town, limited by the processor (RX 9070 XT, Linux, 4K Performance).
 - The water flash fix no longer depends on the `Exec` line. Cut: `BlackMs`, `Quality`, the `kick` command, the development commands in the shipped build.
 - Installers: an update replaces the mod's own DLSS, OptiScaler and frame generation files; your own versions stay. The uninstaller of either download removes the files of both. Steam libraries in folders with non-English letters are found. `KCDDLSS-Report.bat` stays in the game folder.
