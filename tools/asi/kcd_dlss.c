@@ -352,6 +352,7 @@ static int g_core_from_game_dir;   /* NGX core came from the game folder (OptiSc
 static int core_any_gpu(void) { return g_core_from_game_dir || g_mac; }   /* this core does not need an NVIDIA adapter (Mac: the core belongs to the Metal layer) */
 static ID3D11DeviceContext *g_tick_ctx;   /* 0.8.1: the context the renderer draws with (last OMSetRenderTargets caller) */
 static int g_nv_seen;       /* 0.8.1: an NVIDIA device was created while an NGX core is loaded */
+static int g_ngx_dead;      /* NGX itself said no on the renderer's device: final for this start */
 static int g_no_upscaler;   /* 0.7.4: set at device creation when no NGX core / no NVIDIA + no drop-in: modes keep the native size */
 static struct {
     HMODULE core;
@@ -509,8 +510,20 @@ static void ngx_init(ID3D11Device *dev)
       LOG(log_s("  slot check: Get(ull) SuperSampling.Available = "); log_x((ULONG_PTR)raw); log_s(", result "); log_x(rr)); }
     if (p_get_i(caps, "SuperSampling.Available", &avail) == NGX_OK && avail) g_ngx.available = 1;
     g_ngx.caps = caps;
-    if (!g_ngx.available) { LOGC(log_s("DLSS not available on this GPU/driver: nothing changed")); return; }
-
+}
+static int file_in_dir(const WCHAR *name)   /* next to the plugin */
+{
+    WCHAR path[MAX_PATH + 40]; path[0] = 0; wcat(path, MAX_PATH + 40, g_dir); wcat(path, MAX_PATH + 40, L"\\"); wcat(path, MAX_PATH + 40, name);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+static const char *ngx_why(void)   /* why NGX has no DLSS here, in words a player can act on */
+{
+    int old = 0;
+    if (g_mac) return "MetalFX is not available (turn on DLSS in the advanced settings of the CrossOver bottle)";
+    if (g_ngx.caps && p_get_i(g_ngx.caps, "SuperSampling.NeedsUpdatedDriver", &old) == NGX_OK && old) return "the NVIDIA driver is too old for this DLSS version: update it";
+    if (!core_any_gpu() && !file_in_dir(L"nvngx_dlss.dll")) return "nvngx_dlss.dll is missing in Bin\\Win64: run the installer again";
+    if (!g_ngx.inited) return "NVIDIA's DLSS library did not start (result above)";
+    return "this graphics card has no DLSS (GeForce RTX only). The OptiScaler download gives it FSR or XeSS";
 }
 
 /* ---- 30 FPS Grass Fix (merged from KCDGrassFix 1.0.0, same code, same signature) ----
@@ -781,7 +794,7 @@ static HRESULT WINAPI my_D3D11CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE dt, 
          * the OptiScaler Proton, 2026-11-08: the plugin set 640x400 and the game showed its own blocky stretch) */
         if (vendor == 0x10de && g_ngx.core) {   /* 0.8.1: an NVIDIA device takes the provisional "no upscaler" of another adapter back */
             g_nv_seen = 1;
-            if (g_no_upscaler) { g_no_upscaler = 0; LOG(log_s("dlss: NVIDIA adapter found after one without an upscaler: upscaling possible again")); }
+            if (g_no_upscaler && !g_ngx_dead) { g_no_upscaler = 0; LOG(log_s("dlss: NVIDIA adapter found after one without an upscaler: upscaling possible again")); }
         } else if (!g_no_upscaler && !(g_nv_seen && g_ngx.core) && vendor && vendor != 0x1414 && (!g_ngx.core || (vendor != 0x10de && !core_any_gpu()))) {
             /* 0.8.1 (BUG-3): provisional only. The game makes a device on every adapter while it enumerates them (an integrated
              * GPU next to a GeForce card landed here and switched the upscaling off for good); upscaler_decide() settles it
@@ -941,7 +954,10 @@ static struct {
     NGX_Handle *feature; NGX_Parameter *params;
     ID3D11Texture2D *out, *mv, *col; ID3D11ShaderResourceView *colsrv;   /* col: DLAA's copy of the back buffer (the back buffer itself cannot be read) */
     UINT rw, rh, nw, nh; DXGI_FORMAT out_fmt;
-    int quality, phases, phase, reset, hold, disabled;
+    int quality, phases, phase, reset, hold;
+    int disabled;             /* DLSS failed while running: native size until the player picks a mode again */
+    int efail, rebuilt;       /* EvaluateFeature errors in a row; the feature was already made again because of them */
+    const char *why;          /* the reason, for the log and the player */
     unsigned int frames, errs;
     float jx, jy;             /* pixel jitter in effect for the frame being rendered now */
     float pjx, pjy;           /* 0.8.2: the jitter of the frame before (object velocity carries the difference, see g_vj) */
@@ -1041,6 +1057,17 @@ static void dl_fail(const char *what)   /* log the first few problems only */
     if (g_dl.errs++ < 6) LOG(log_s("dlss: "); log_s(what); log_s(g_dl.errs == 6 ? " (further errors not logged)" : ""));
 }
 
+/* DLSS cannot go on: the game must not stay at the small render size with its own blurry stretch, so the next frame start
+ * applies the mode again, which now means the native size (mode_apply). A new pick in the menu tries DLSS again. */
+static int g_bf_on, g_bf_in, g_reapply, g_dl_stale;   /* 1.0.0: RT_BeginFrame hook state (hook_beginframe); g_bf_on = the per-frame work runs there, not in OMSetRenderTargets */
+static void dl_stop(const char *why)
+{
+    if (g_dl.disabled) return;
+    g_dl.disabled = 1; g_dl.why = why; g_dl.efail = 0;
+    LOGC(log_s("dlss: switched off: "); log_s(why); log_s(". Back to the game's native resolution; pick a mode in the menu to try again"));
+    g_reapply = 1;
+}
+
 static int tex_desc(ID3D11Resource *res, D3D11_TEXTURE2D_DESC *d)
 {
     ID3D11Texture2D *t = NULL;
@@ -1099,8 +1126,6 @@ static ID3D11ShaderResourceView *velocity_view(UINT *vw, UINT *vh)
     return q;
 }
 
-/* 1.0.0: RT_BeginFrame hook state (see hook_beginframe). g_bf_on = the per-frame work runs there, not in OMSetRenderTargets. */
-static int g_bf_on, g_bf_in, g_reapply, g_dl_stale;
 static void dm_native_free(void);
 static void dl_release_feature(void)
 {
@@ -1192,11 +1217,11 @@ static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, 
     if (g_ngx.dev != dev || !g_ngx.inited) {
         WCHAR desc[64]; UINT vendor = device_vendor(dev, desc, 64);
         LOG(log_s("dlss: renderer device "); log_x((ULONG_PTR)dev); log_s(" vendor "); log_x(vendor); log_s(" \""); log_w(desc); log_s("\""));
-        if (vendor != 0x10de && !core_any_gpu()) { LOGC(log_s("dlss: not an NVIDIA adapter and no drop-in core: disabled")); g_dl.disabled = 1; return 0; }
+        if (vendor != 0x10de && !core_any_gpu()) { dl_stop("not an NVIDIA card and no OptiScaler"); return 0; }
         ngx_init(dev);
-        if (!g_ngx.available) { g_dl.disabled = 1; return 0; }
     }
-    if (!g_dl.params && (g_ngx.AllocateParameters(&g_dl.params) != NGX_OK || !g_dl.params)) { dl_fail("AllocateParameters failed: disabled"); g_dl.disabled = 1; return 0; }
+    if (!g_ngx.available) { dl_stop(ngx_why()); return 0; }
+    if (!g_dl.params && (g_ngx.AllocateParameters(&g_dl.params) != NGX_OK || !g_dl.params)) { dl_stop("NGX gave no parameter block"); return 0; }
     ratio = (float)nw / (float)rw;
     g_dl.quality = ratio >= 2.9f ? 3 : ratio >= 1.9f ? 0 : ratio >= 1.6f ? 1 : ratio >= 1.2f ? 2 : 5;
     if (g_cfg.mode >= 0 && g_cfg.mode <= MODE_LAST) g_dl.quality = mode_quality(g_cfg.mode);
@@ -1215,12 +1240,12 @@ static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, 
     LOGC(log_s("dlss: CreateFeature "); log_u(rw); log_s("x"); log_u(rh); log_s(" -> "); log_u(nw); log_s("x"); log_u(nh); log_s(" "); log_s(g_dl.quality == 4 ? "UltraQuality (as Quality)" : qname[g_dl.quality]);
         log_s(", flags "); log_x(DLSS_FLAGS); log_s(": result "); log_x(r));
     if (r != NGX_OK) { HRESULT rr = ID3D11Device_GetDeviceRemovedReason(dev); if (rr != S_OK) LOG(log_s("dlss: the graphics device is lost, reason "); log_x((ULONG_PTR)(DWORD)rr)); }
-    if (r != NGX_OK || !g_dl.feature) { g_dl.feature = NULL; g_dl.disabled = 1; LOGC(log_s("dlss: feature creation failed: disabled, the game's stretch stays")); return 0; }
+    if (r != NGX_OK || !g_dl.feature) { g_dl.feature = NULL; dl_stop("DLSS could not be created (CreateFeature, result above)"); return 0; }
     memset(&d, 0, sizeof d);
     d.Width = nw; d.Height = nh; d.MipLevels = 1; d.ArraySize = 1; d.Format = uav_format(fmt); d.SampleDesc.Count = 1;
     d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     hr = ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_dl.out);
-    if (FAILED(hr) || !g_dl.out) { LOG(log_s("dlss: output texture (format "); log_u(d.Format); log_s(") failed: hr "); log_x((ULONG_PTR)(DWORD)hr); log_s(": disabled")); g_dl.out = NULL; dl_release_feature(); g_dl.disabled = 1; return 0; }
+    if (FAILED(hr) || !g_dl.out) { LOG(log_s("dlss: output texture (format "); log_u(d.Format); log_s(") failed: hr "); log_x((ULONG_PTR)(DWORD)hr); ); g_dl.out = NULL; dl_release_feature(); dl_stop("no memory for the output texture"); return 0; }
     zero = VirtualAlloc(NULL, (SIZE_T)rw * rh * 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);   /* zero-filled */
     memset(&d, 0, sizeof d);
     d.Width = rw; d.Height = rh; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R16G16_FLOAT; d.SampleDesc.Count = 1;
@@ -1228,7 +1253,7 @@ static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, 
     init.pSysMem = zero; init.SysMemPitch = rw * 4; init.SysMemSlicePitch = 0;
     hr = ID3D11Device_CreateTexture2D(dev, &d, zero ? &init : NULL, &g_dl.mv);
     if (zero) VirtualFree(zero, 0, MEM_RELEASE);
-    if (FAILED(hr) || !g_dl.mv) { LOG(log_s("dlss: motion-vector texture failed: hr "); log_x((ULONG_PTR)(DWORD)hr); log_s(": disabled")); g_dl.mv = NULL; dl_release_feature(); g_dl.disabled = 1; return 0; }
+    if (FAILED(hr) || !g_dl.mv) { LOG(log_s("dlss: motion-vector texture failed: hr "); log_x((ULONG_PTR)(DWORD)hr); ); g_dl.mv = NULL; dl_release_feature(); dl_stop("no memory for the motion-vector texture"); return 0; }
     g_dl.dev = dev; g_dl.rw = rw; g_dl.rh = rh; g_dl.nw = nw; g_dl.nh = nh; g_dl.out_fmt = fmt;
     g_dl.phases = (int)(8.0f * ((float)nw / (float)rw) * ((float)nh / (float)rh));
     if (g_dl.phases < 8) g_dl.phases = 8;
@@ -2229,12 +2254,18 @@ static void dlss_frame(BYTE *self)
             ctx_restore(ctx, &st);
             if (r == NGX_OK) {
                 ID3D11DeviceContext_CopyResource(ctx, out_res, (ID3D11Resource *)g_dl.out);
+                g_dl.efail = 0;
                 if (g_dl.hold > 0) g_dl.hold--; else g_dl.reset = 0;   /* keep resetting ~0.5 s after a cut/load (stale history trace) */
                 if (g_dl.frames == 1000 || g_dl.frames == 20000) LOG(log_s("dlss: "); log_u(g_dl.frames); log_s(" frames upscaled so far, "); log_u((DWORD)g_dl.errs); log_s(" errors"));
                 if (g_dl.frames < 2) LOG(log_s("dlss: frame "); log_u(g_dl.frames); log_s(" evaluated and copied to the target; samplers so far "); log_u(g_css_total); log_s(" ("); log_u(g_css_biased); log_s(" biased), jitter "); log_i((int)(g_dl.jx * 1000)); log_s("/"); log_i((int)(g_dl.jy * 1000)); log_s(" mpx"));
             } else {
                 dl_fail("EvaluateFeature failed (result logged next)");
                 if (g_dl.errs <= 6) LOG(log_s("dlss: result "); log_x(r));
+                if (++g_dl.efail >= 30) {   /* half a second without a picture from DLSS: make the feature again once, then give up */
+                    g_dl.efail = 0;
+                    if (!g_dl.rebuilt) { g_dl.rebuilt = 1; dl_drop_feature(); LOG(log_s("dlss: 30 errors in a row: creating DLSS again")); }
+                    else { dl_drop_feature(); dl_stop("DLSS returns an error for every frame"); }
+                }
             }
             g_dl.frames++;
             if (g_dl.frames == 2) cvars_dump_once();
@@ -2356,7 +2387,7 @@ static void exec_commands(char *p, const char *src)
         if (streq(name, "invfix")) { g_cfg.invfix = (int)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): InventoryFix "); log_i(g_cfg.invfix)); continue; }   /* BUG-9: live switch for a before/after check */
         if (streq(name, "kick")) { kick_activate("kick command"); continue; }   /* 0.8.0: experiment: the renderer re-activate routine (minimizes the window too) */
         if (streq(name, "fxoff") || streq(name, "fxon") || streq(name, "fxwrap")) { fx_set(val, name[2] == 'o' ? 1 : name[2] == 'w' ? 2 : 0, src); continue; }
-        if (streq(name, "mode")) { int m = mode_parse(val); if (m == -2) LOG(log_s("exec("); log_s(src); log_s("): mode "); log_s(val); log_s(": unknown (Native, DLAA, UltraQuality, Quality, Balanced, Performance, UltraPerformance, Auto)")); else mode_apply(m, src); continue; }
+        if (streq(name, "mode")) { int m = mode_parse(val); if (m == -2) LOG(log_s("exec("); log_s(src); log_s("): mode "); log_s(val); log_s(": unknown (Native, DLAA, UltraQuality, Quality, Balanced, Performance, UltraPerformance, Auto)")); else { g_dl.disabled = g_dl.rebuilt = 0; g_dl.why = NULL; mode_apply(m, src); } continue; }
         if (streq(name, "preset")) {
             int pv = 0, pk = preset_parse(val, &pv);
             if (pk < 0) LOG(log_s("exec("); log_s(src); log_s("): preset "); log_s(val); log_s(": unknown (Transformer, CNN, Default, or a letter E..O)"));
@@ -2411,6 +2442,21 @@ static void exec_commands(char *p, const char *src)
 /* ---- 0.6.0 DLSS modes: the render resolution follows the NVIDIA factor of the mode (NGX optimal settings when the core is up, else
  * the documented factors 1.5/1.72/2.0/3.0), applied through r_Width/r_Height; the game resizes its targets, the stretch hook sees the
  * new render size and re-creates the DLSS feature with the mode's quality value. Native = the game renders at native size (no stretch). */
+/* before the game is told to render smaller: does NGX really offer DLSS on the renderer's device? A GeForce GTX has the driver
+ * library but no DLSS, and nvngx_dlss.dll may be missing. Until 1.1.0 this was found out after the resize. */
+static void upscaler_probe(void)
+{
+    ID3D11Device *dev = NULL; WCHAR desc[64]; UINT vendor;
+    if (!g_tick_ctx) return;
+    ID3D11DeviceContext_GetDevice(g_tick_ctx, &dev);
+    if (!dev) return;
+    vendor = device_vendor(dev, desc, 64);
+    if (vendor && vendor != 0x1414 && (g_ngx.dev != dev || !g_ngx.inited)) {
+        ngx_init(dev);
+        if (!g_ngx.available) { g_no_upscaler = g_ngx_dead = 1; g_dl.why = ngx_why(); LOGC(log_s("dlss: not available: "); log_s(g_dl.why); log_s(". The game stays at its native resolution")); }
+    }
+    ID3D11Device_Release(dev);
+}
 static UINT mfx_size(UINT r, UINT n) { return r * 3 < n ? (n + 2) / 3 : r; }   /* Mac: MetalFX scales by 3.0 at most, 2560 / 853 is over it */
 static void mode_apply(int mode, const char *src)
 {
@@ -2418,6 +2464,7 @@ static void mode_apply(int mode, const char *src)
     static const float factor[MODE_LAST + 1] = { 2.0f, 1.72f, 1.5f, 3.0f, 1.0f / 0.83f, 1.0f, 1.0f };   /* UltraQuality (0.7.4, user): 83 % render scale, DLSS AA with the least upscaling */
     if (mode < -1 || mode > MODE_LAST) { LOG(log_s("exec("); log_s(src); log_s("): mode: use Native, DLAA, UltraQuality, Quality, Balanced, Performance, UltraPerformance or Auto")); return; }
     g_cfg.mode = mode;
+    if (mode != MODE_NATIVE && g_cfg.dlss && !g_no_upscaler && !g_dl.disabled) upscaler_probe();
     if (mode == -1) { g_mode_rw = g_mode_rh = 0; LOG(log_s("exec("); log_s(src); log_s("): mode Auto: the game's resolution decides the DLSS quality")); return; }
     if (g_true_nw >= 640 && g_true_nh >= 480) { nw = g_true_nw; nh = g_true_nh; }
     else {   /* 0.7.5: before the first upscaled frame the renderer's native fields still hold the pre-flip output = the profile's res_x/res_y,
@@ -2431,7 +2478,7 @@ static void mode_apply(int mode, const char *src)
     }
     if (nw < 640 || nh < 480 || nw > 16384 || nh > 16384) { nw = (UINT)GetSystemMetrics(SM_CXSCREEN); nh = (UINT)GetSystemMetrics(SM_CYSCREEN); }
     if (mode == MODE_NATIVE || mode == MODE_DLAA) { rw = nw; rh = nh; how = mode == MODE_DLAA ? "DLSS at the output size" : "native"; }
-    else if (g_dl.disabled || g_no_upscaler) { rw = nw; rh = nh; how = "no upscaler available: native"; }
+    else if (g_dl.disabled || g_no_upscaler) { rw = nw; rh = nh; how = "no upscaler running: native"; }
     else {
         if (mode != 4 && g_ngx.inited && g_ngx.available) { ngx_log_optimal(nw, nh, mode, MODE_NAMES[mode], &rw, &rh); if (rw && rh) how = "NGX optimal settings"; }   /* UltraQuality: NGX has no size for it, the table's 0.83 is the point */
         if (!rw || !rh) { rw = (UINT)((float)nw / factor[mode] + 0.5f); rh = (UINT)((float)nh / factor[mode] + 0.5f); }
@@ -2447,7 +2494,7 @@ static void mode_apply(int mode, const char *src)
     g_mode_rw = rw; g_mode_rh = rh; g_mode_nw = nw; g_mode_nh = nh;
     LOGC(log_s("exec("); log_s(src); log_s("): mode "); log_s(MODE_NAMES[mode]); log_s(": native "); log_u(nw); log_s("x"); log_u(nh); log_s(" -> render "); log_u(rw); log_s("x"); log_u(rh); log_s(" ("); log_s(how); log_s(")"));
     exec_commands(cmd, src);
-    if (!streq(src, "menu")) dlssmode_sync(mode);
+    if (!streq(src, "menu") || g_no_upscaler || g_dl.disabled) dlssmode_sync(mode);
 }
 /* 0.7.0: options-menu cvar. The menu mod (tools/menu-mod, Mods/KCDDLSS) binds an "DLSS / Upscaling" row in Advanced Graphics to the
  * console variable r_DLSSMode through the UI flowgraph's Debug:ConsoleVariable node (FINDINGS_KCD_UI_PAKS.md). Menu values:
@@ -2468,7 +2515,14 @@ static void *g_cv_dlssmode; static int g_dlssmode_last = -99;
 static const int MENU2MODE[MENU_LAST + 1] = { MODE_NATIVE, 4, 2, 1, 0, 3, MODE_NATIVE, MODE_DLAA };   /* [6] = Unsupported, handled before this table */
 #define MENU_MODE_UNSUPPORTED 6     /* 0.7.4: 7th choice of the row, pinned when no upscaler exists (g_no_upscaler) */
 #define MENU_PRESET_UNSUPPORTED 2   /* 3rd choice of the DLSS Model row */
+static int g_row_unsupp = -1;       /* the page has the Unsupported choices (-1: not loaded yet, it gets them when g_no_upscaler is set) */
 static int mode2menu(int m) { switch (m) { case 0: return 4; case 1: return 3; case 2: return 2; case 3: return 5; case 4: return 1; case MODE_NATIVE: return 0; case MODE_DLAA: return 7; default: return 4; } }
+static int menu_mode(int mode)      /* what the row shows: the truth, not the wish */
+{
+    if (!g_no_upscaler && !g_dl.disabled) return mode2menu(mode);
+    return g_no_upscaler && g_row_unsupp ? MENU_MODE_UNSUPPORTED : 0;
+}
+static int menu_preset(void) { return g_no_upscaler && g_row_unsupp ? MENU_PRESET_UNSUPPORTED : g_cfg.preset == 1 ? 1 : 0; }
 /* rewrite the "Mode = ..." line of KCDDLSS.ini (first line whose key is Mode; appended if missing); keeps the rest byte for byte */
 static int key_at(const char *buf, int k, const char *key)   /* "Key" at buf[k], case-insensitive, followed by space, tab or '=' */
 {
@@ -2512,13 +2566,13 @@ static void dlssmode_register(void)
     tried = 1;
     g_cv_dlssmode = cvar_find(CVAR_DLSSMODE);
     if (!g_cv_dlssmode)
-        g_cv_dlssmode = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSMODE, g_no_upscaler ? MENU_MODE_UNSUPPORTED : mode2menu(g_cfg.mode), 0,
+        g_cv_dlssmode = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSMODE, menu_mode(g_cfg.mode), 0,
             "KCD DLSS plugin: upscaling mode set from the options menu. 0 Off (native), 1 Ultra Quality, 2 Quality, 3 Balanced, 4 Performance, 5 Ultra Performance, 6 Unsupported (no upscaler on this system), 7 DLAA (DLSS at native resolution)", NULL);
     if (g_cv_dlssmode) { g_dlssmode_last = cvar_int(g_cv_dlssmode); LOG(log_s("menu: cvar " CVAR_DLSSMODE " registered, value "); log_i(g_dlssmode_last)); }
     else LOG(log_s("menu: cvar " CVAR_DLSSMODE " could not be registered (RegisterInt returned NULL)"));
     g_cv_dlsspreset = cvar_find(CVAR_DLSSPRESET);
     if (!g_cv_dlsspreset)
-        g_cv_dlsspreset = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSPRESET, g_no_upscaler ? MENU_PRESET_UNSUPPORTED : (g_cfg.preset == 1 ? 1 : 0), 0,
+        g_cv_dlsspreset = ((PFN_RegisterInt)VT(console, CON_SLOT_REGISTERINT))(console, CVAR_DLSSPRESET, menu_preset(), 0,
             "KCD DLSS plugin: DLSS model set from the options menu. 0 Transformer (DLSS 4), 1 CNN (DLSS 3), 2 Unsupported (no upscaler on this system)", NULL);
     if (g_cv_dlsspreset) { g_dlsspreset_last = cvar_int(g_cv_dlsspreset); LOG(log_s("menu: cvar " CVAR_DLSSPRESET " registered, value "); log_i(g_dlsspreset_last)); }
     else LOG(log_s("menu: cvar " CVAR_DLSSPRESET " could not be registered"));
@@ -2544,13 +2598,13 @@ static void fg_poll(void)   /* r_DLSSFrameGen from the menu or the console */
 }
 static void dlsspreset_sync(void)         /* after a preset change from the ini/console: show it in the menu cvar */
 {
-    int v = g_no_upscaler ? MENU_PRESET_UNSUPPORTED : (g_cfg.preset == 1 ? 1 : 0);
+    int v = menu_preset();
     if (!g_cv_dlsspreset || cvar_int(g_cv_dlsspreset) == v) { g_dlsspreset_last = v; return; }
     ((PFN_ForceSet)VT(g_cv_dlsspreset, 10))(g_cv_dlsspreset, v == 2 ? "2" : v ? "1" : "0"); g_dlsspreset_last = cvar_int(g_cv_dlsspreset);
 }
 static void dlssmode_sync(int mode)        /* after a mode change from the ini/console: show it in the menu cvar */
 {
-    char num[12]; int v = g_no_upscaler ? MENU_MODE_UNSUPPORTED : mode2menu(mode);
+    char num[12]; int v = menu_mode(mode);
     if (!g_cv_dlssmode || cvar_int(g_cv_dlssmode) == v) { g_dlssmode_last = v; return; }
     utoa_w(num, (unsigned)v); ((PFN_ForceSet)VT(g_cv_dlssmode, 10))(g_cv_dlssmode, num); g_dlssmode_last = cvar_int(g_cv_dlssmode);
 }
@@ -2562,12 +2616,12 @@ static void dlssmode_poll(void)
     if (v == g_dlssmode_last) return;
     g_dlssmode_last = v;
     if (g_no_upscaler || v == MENU_MODE_UNSUPPORTED) {   /* 0.7.4: no upscaler -> the row stays on "Unsupported"; with one, "Unsupported" is not a choice: snap back */
-        LOG(log_s("menu: " CVAR_DLSSMODE " -> "); log_i(v); log_s(g_no_upscaler ? ": no upscaler on this system, row pinned to Unsupported" : ": Unsupported is not selectable here, back to the current mode"));
+        LOG(log_s("menu: " CVAR_DLSSMODE " -> "); log_i(v); log_s(g_no_upscaler ? ": no upscaler on this system, the row goes back" : ": Unsupported is not selectable here, back to the current mode"));
         dlssmode_sync(g_cfg.mode); return;
     }
     if (v < 0 || v > MENU_LAST) { LOG(log_s("menu: " CVAR_DLSSMODE " "); log_i(v); log_s(" out of range (0..7), ignored")); return; }
     LOGC(log_s("menu: " CVAR_DLSSMODE " -> "); log_i(v); log_s(" ("); log_s(MODE_NAMES[MENU2MODE[v]]); log_s(")"));
-    if (MENU2MODE[v] != g_cfg.mode) { mode_apply(MENU2MODE[v], "menu"); ini_save_mode(MENU2MODE[v]); }
+    if (g_dl.disabled || MENU2MODE[v] != g_cfg.mode) { g_dl.disabled = g_dl.rebuilt = 0; g_dl.why = NULL; mode_apply(MENU2MODE[v], "menu"); ini_save_mode(MENU2MODE[v]); }
 }
 static void dlsspreset_poll(void)
 {
@@ -3406,6 +3460,7 @@ static void *menu_xml_load(void *sys, void **sret, const char *file, BYTE reuse)
     out.cap = size + 16384; out.p = VirtualAlloc(NULL, out.cap + 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!out.p) { VirtualFree(src, 0, MEM_RELEASE); menu_fail("out of memory"); return NULL; }
     sb_mem(&out, src, (SIZE_T)(nodes_end - src));
+    g_row_unsupp = unsupp;
     sb_s(&out, MENU_NODES_A); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_MODE); sb_s(&out, MENU_NODES_B); if (unsupp) sb_s(&out, MENU_NODE_UNSUPP_PRESET); if (fg) sb_s(&out, MENU_NODES_FG); if (fg34) sb_s(&out, MENU_NODES_FG34);
     sb_mem(&out, nodes_end, (SIZE_T)(e_start - nodes_end));
     for (k = 1, prev = MENU_CHAIN_IDS[0]; k < (int)(sizeof MENU_CHAIN_IDS / sizeof MENU_CHAIN_IDS[0]); k++) {

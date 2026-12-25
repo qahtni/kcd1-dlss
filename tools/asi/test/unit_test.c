@@ -31,6 +31,12 @@ void unit_entry(void)
     T(preset_parse("Transformer", &v) == 0); T(preset_parse("cnn", &v) == 1); T(preset_parse("Default", &v) == 2);
     T(preset_parse("k", &v) == 3 && v == 11); T(preset_parse("D", &v) == -1); T(preset_parse("zz", &v) == -1);
     T(mode2menu(4) == 1); T(mode2menu(2) == 2); T(mode2menu(1) == 3); T(mode2menu(0) == 4); T(mode2menu(3) == 5);
+    /* what the menu row shows when the upscaler is gone: never a mode that does not run */
+    T(menu_mode(0) == 4); T(menu_preset() == 0);
+    g_reapply = 0; dl_stop("test"); T(g_dl.disabled == 1 && g_reapply == 1); T(menu_mode(0) == 0); g_dl.disabled = 0; g_reapply = 0; g_dl.why = NULL;
+    g_no_upscaler = 1; T(menu_mode(0) == MENU_MODE_UNSUPPORTED); T(menu_preset() == MENU_PRESET_UNSUPPORTED);   /* the page is not loaded yet: it will have the choice */
+    g_row_unsupp = 0; T(menu_mode(0) == 0); T(menu_preset() == 0);                                              /* found out after the page was loaded without it */
+    g_row_unsupp = 1; T(menu_mode(2) == MENU_MODE_UNSUPPORTED); g_no_upscaler = 0; g_row_unsupp = -1; T(menu_mode(2) == 2);
     /* 1.1.0 frame generation: the ini / cvar number, the RTX model number */
     T(fg_parse("0") == 0); T(fg_parse("off") == 0); T(fg_parse("Off") == 0); T(fg_parse("1") == 2); T(fg_parse("On") == 2); T(fg_parse("2") == 2); T(fg_parse("2x") == 2);
     T(fg_parse("3") == 3); T(fg_parse("4x") == 4); T(fg_parse("6") == 6); T(fg_parse("99") == 6); T(fg_parse("-3") == 0); T(fg_parse("") == 0); T(fg_parse("nonsense") == 0);
