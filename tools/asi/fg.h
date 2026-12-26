@@ -494,10 +494,47 @@ static void fg_hd_mode(void)   /* Windows' HDR switch, also while the game runs 
     hr = fg_hd_space();
     LOGC(log_s("fg: output is now "); log_s(h ? "HDR10, up to " : "SDR in 10 bits, up to "); log_u((unsigned)s.peak); log_s(" nits (result "); log_x((ULONG_PTR)(DWORD)hr); log_s(")"));
 }
+/* ---- OptiScaler 0.9.5 on Linux: the game froze for good after a mode switch with frame generation on (BUG-16, read from the frozen game 2026-12-26).
+ * About half a second after a feature is released, OptiScaler lets go of that feature's D3D12 queue inside its vkQueuePresentKHR hook. With our swap chain vkd3d
+ * presents while it holds the lock of the Vulkan queue, and freeing a D3D12 queue waits for its thread, which needs that lock (AMD's Linux driver has one graphics
+ * queue for all). So we hold a reference on every queue OptiScaler makes, and the last one goes here, on the render thread, where nobody holds the lock. */
+#define OQ_MAX 32
+typedef HRESULT (STDMETHODCALLTYPE *PFN_CreateQueue_)(ID3D12Device *, const D3D12_COMMAND_QUEUE_DESC *, REFIID, void **);
+static struct { PFN_CreateQueue_ org; ID3D12CommandQueue *q[OQ_MAX]; int n; DWORD tid; } g_oq;   /* tid: the render thread while it is inside OptiScaler, else 0 */
+static HRESULT STDMETHODCALLTYPE oq_CreateCommandQueue(ID3D12Device *d, const D3D12_COMMAND_QUEUE_DESC *qd, REFIID id, void **out)
+{
+    HRESULT hr = g_oq.org(d, qd, id, out); ID3D12CommandQueue *q = NULL;
+    if (SUCCEEDED(hr) && out && *out && g_oq.tid == GetCurrentThreadId() && g_oq.n < OQ_MAX && SUCCEEDED(IUnknown_QueryInterface((IUnknown *)*out, &FG_IID_Queue12, (void **)&q)) && q) g_oq.q[g_oq.n++] = q;
+    return hr;
+}
+static void oq_enter(void)   /* before a call into OptiScaler that may make a queue */
+{
+    void **slot; DWORD old, tmp;
+    if (!g_wine || !g_fg.d12 || g_fg.sl || !core_any_gpu()) return;
+    slot = (void **)&g_fg.d12->lpVtbl->CreateCommandQueue;
+    if (*slot != (void *)oq_CreateCommandQueue) {
+        if (g_oq.org || !VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) return;
+        g_oq.org = (PFN_CreateQueue_)*slot; *slot = (void *)oq_CreateCommandQueue; VirtualProtect(slot, sizeof *slot, old, &tmp);
+        LOG(log_s("fg: OptiScaler's D3D12 queues are watched (freeze after a mode switch)"));
+    }
+    g_oq.tid = GetCurrentThreadId();
+}
+static void oq_leave(void) { g_oq.tid = 0; }
+static void oq_collect(int all)   /* render thread, outside Present: free the queues only we still hold */
+{
+    int i, k = 0; static int said;
+    for (i = 0; i < g_oq.n; i++) {
+        ID3D12CommandQueue *q = g_oq.q[i]; ID3D12CommandQueue_AddRef(q);
+        if (ID3D12CommandQueue_Release(q) <= 1 || all) { ID3D12CommandQueue_Release(q); if (said < 3) { said++; LOG(log_s("fg: an old queue of OptiScaler is freed")); } }
+        else g_oq.q[k++] = q;
+    }
+    g_oq.n = k;
+}
 static HRESULT fg_present_(UINT sync, UINT flags);
 static HRESULT fg_present(UINT sync, UINT flags)
 {
     HRESULT hr;
+    if (g_oq.n) oq_collect(0);
     if (flags & DXGI_PRESENT_TEST) return IDXGISwapChain4_Present(g_fg.sc, sync, flags);
     if (!g_fg.ten) return fg_present_(sync, flags);
     fg_hd_mode();
@@ -623,6 +660,7 @@ static void fg_teardown(void)
     fg_tex_free(&g_fg.hud); fg_tex_free(&g_fg.dep); fg_tex_free(&g_fg.mv); fg_tex_free(&g_fg.bb); fg_tex_free(&g_fg.fin); REL(g_fg.dps);
     REL(g_fg.sc);
     if (g_fg.scctx) { g_fg.Destroy(&g_fg.scctx, NULL); g_fg.scctx = NULL; }
+    oq_collect(1);
     for (i = 0; i < FG_RING; i++) { REL(g_fg.list[i]); REL(g_fg.alloc[i]); g_fg.slot_v[i] = 0; }
     REL(g_fg.f11); REL(g_fg.f12); REL(g_fg.q); REL(g_fg.d12p); REL(g_fg.d12); REL(g_fg.ctx4); REL(g_fg.ctx); REL(g_fg.d11_5); REL(g_fg.d11);
     if (g_fg.ev) { CloseHandle(g_fg.ev); g_fg.ev = NULL; }

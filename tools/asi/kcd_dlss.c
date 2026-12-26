@@ -1246,6 +1246,7 @@ static void dev_check(ID3D11Device *dev, const char *tag)
 #define dev_check(d, t) ((void)0)
 #endif
 static void dl_drop_feature(void) { g_dl_stale = 1; }
+static void oq_enter(void); static void oq_leave(void);   /* fg.h: OptiScaler's queues */
 static void dl_retire(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
     g_dl_stale = 0;
@@ -1298,7 +1299,9 @@ static int ensure_feature(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT rw, 
     p_set_i(g_dl.params, "DLSS.Feature.Create.Flags", DLSS_FLAGS);
     p_set_u(g_dl.params, "DLSS.Enable.Output.Subrects", 0);
     dev_check(dev, "before CreateFeature");
+    oq_enter();
     r = g_ngx.CreateFeature(ctx, NGX_FEATURE_SUPERSAMPLING, g_dl.params, &g_dl.feature);
+    oq_leave();
     LOGC(log_s("dlss: CreateFeature "); log_u(rw); log_s("x"); log_u(rh); log_s(" -> "); log_u(nw); log_s("x"); log_u(nh); log_s(" "); log_s(g_dl.quality == 4 ? "UltraQuality (as Quality)" : qname[g_dl.quality]);
         log_s(", flags "); log_x(DLSS_FLAGS); log_s(": result "); log_x(r));
     if (r != NGX_OK) { HRESULT rr = ID3D11Device_GetDeviceRemovedReason(dev); if (rr != S_OK) LOG(log_s("dlss: the graphics device is lost, reason "); log_x((ULONG_PTR)(DWORD)rr)); }
@@ -2518,7 +2521,7 @@ static void dlss_frame(BYTE *self)
               REL(vsrv); }
             p_set_i(p, "Reset", g_dl.reset);   /* after the camera check above: a cut must reach DLSS in its own frame, not in the next one */
             dev_check(dev, "after our motion-vector pass");
-            r = g_ngx.EvaluateFeature(ctx, g_dl.feature, p, NULL);
+            oq_enter(); r = g_ngx.EvaluateFeature(ctx, g_dl.feature, p, NULL); oq_leave();
             dev_check(dev, "after EvaluateFeature");
             if (r == NGX_OK) probe_frame(dev, ctx, csrv, col_res, &cd);
             if (r == NGX_OK && g_dump_req) dump_frame(dev, ctx, col_res, &cd);
