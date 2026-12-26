@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.2 (not released)
+## 2.0.2 (2026-12-26)
 
 - New: the water part of the [30 FPS Grass & Water Fix](https://github.com/qahtni/kcd1-30fps-grass-fix) is built in too. The game simulates ripples 30 to 40 times a second and shows each step until the next one; now every frame shows a blend of the last two steps. `SmoothRipples = 0` in `KCDDLSS.ini` turns it off. With the separate plugin in the folder too, only one of the two does it. Not on a Mac, where it is untested.
 - The built-in grass fix finds its code with a wider pattern (stack slots may differ), for other builds of the game.
