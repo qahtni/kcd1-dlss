@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.0.1 (2026-12-26)
+
+Only the OptiScaler download is new. The NVIDIA download stays at 2.0: it does not contain OptiScaler and does not have this bug.
 
 - Fix: on Linux with the OptiScaler download and Frame Generation on, the game froze for good after a change of the DLSS mode. OptiScaler 0.9.5 frees its old D3D12 queue inside its present hook, while vkd3d holds the lock that this needs. The plugin now keeps the queue until it can be freed safely.
 

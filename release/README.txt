@@ -164,7 +164,10 @@ Tested on Windows 11 (RTX 4070), Bazzite Linux (RX 9070 XT), a Steam Deck and a
 MacBook Air M5 (macOS 27.2, CrossOver 26.3).
 
 CHANGES
-@VERSION@
+@OPTI@@VERSION@
+@OPTI@- Fixed: on Linux and Steam Deck with Frame Generation on, the game froze for good
+@OPTI@  after a change of the DLSS mode.
+2.0
 - The finished version.
 - Sparkling highlights in the blurred background of conversations and menus
   are calmer (KCDDLSS.ini: StableBlur = 0 turns this off).

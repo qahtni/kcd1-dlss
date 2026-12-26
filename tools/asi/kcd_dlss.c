@@ -25,7 +25,7 @@
 #define DBG 0   /* release build: diagnostics (probe, NGX chatter, post-effect tracing) compiled out, console gets the bare minimum */
 #define BUILD_TAG ""
 #endif
-#define PLUGIN_VERSION "2.0"
+#define PLUGIN_VERSION "2.0.1"
 #define PLUGIN_TITLE "KCD DLSS " PLUGIN_VERSION BUILD_TAG
 #define NGX_VERSION_API 0x15u
 #define NGX_ENGINE_TYPE_CUSTOM 0
