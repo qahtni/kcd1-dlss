@@ -25,7 +25,7 @@
 #define DBG 0   /* release build: diagnostics (probe, NGX chatter, post-effect tracing) compiled out, console gets the bare minimum */
 #define BUILD_TAG ""
 #endif
-#define PLUGIN_VERSION "2.0.1"
+#define PLUGIN_VERSION "2.0.2"
 #define PLUGIN_TITLE "KCD DLSS " PLUGIN_VERSION BUILD_TAG
 #define NGX_VERSION_API 0x15u
 #define NGX_ENGINE_TYPE_CUSTOM 0
@@ -1935,7 +1935,7 @@ static void m4_mul(float *r, const float *a, const float *b)
     int i, j, k;
     for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) { float s = 0; for (k = 0; k < 4; k++) s += a[i * 4 + k] * b[k * 4 + j]; r[i * 4 + j] = s; }
 }
-static int m4_inverse(float *out, const float *m)   /* general inverse via cofactors, double precision */
+static int m4d_inverse(double *out, const double *m)   /* general inverse via cofactors */
 {
     double inv[16], det; int i;
     inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
@@ -1957,19 +1957,42 @@ static int m4_inverse(float *out, const float *m)   /* general inverse via cofac
     det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
     if (det > -1e-30 && det < 1e-30) return 0;
     det = 1.0 / det;
-    for (i = 0; i < 16; i++) out[i] = (float)(inv[i] * det);
+    for (i = 0; i < 16; i++) out[i] = inv[i] * det;
     return 1;
+}
+
+static int m4_inverse(float *out, const float *m)
+{
+    double a[16], b[16]; int i;
+    for (i = 0; i < 16; i++) a[i] = m[i];
+    if (!m4d_inverse(b, a)) return 0;
+    for (i = 0; i < 16; i++) out[i] = (float)b[i];
+    return 1;
+}
+static void m4d_mul(double *r, const double *a, const double *b)
+{
+    int i, j, k;
+    for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) { double s = 0; for (k = 0; k < 4; k++) s += a[i * 4 + k] * b[k * 4 + j]; r[i * 4 + j] = s; }
+}
+static void m4d_from(double *r, const float *a, const float *b)   /* r = a * b */
+{
+    double x[16], y[16]; int i;
+    for (i = 0; i < 16; i++) { x[i] = a[i]; y[i] = b[i]; }
+    m4d_mul(r, x, y);
 }
 
 /* Reprojection for the shader: row vector (uv.x, uv.y, depth, 1) * M -> previous clip position (divide by w = prev uv).
  * M = uvToNdc * inverse(viewProjCur) * viewProjPrev * ndcToUv, all row-major, both matrices WITHOUT jitter. */
-static void build_reprojection(float *M, const float *viewProjCur, const float *viewProjPrev)
+static void build_reprojection(float *M, const double *viewProjCur, const double *viewProjPrev)
 {
-    static const float uvToNdc[16] = { 2,0,0,0,  0,-2,0,0,  0,0,1,0,  -1,1,0,1 };
-    static const float ndcToUv[16] = { 0.5f,0,0,0,  0,-0.5f,0,0,  0,0,1,0,  0.5f,0.5f,0,1 };
-    float inv[16], t1[16], t2[16];
-    if (!m4_inverse(inv, viewProjCur)) { memset(M, 0, 64); M[0] = M[5] = M[10] = M[15] = 1; return; }   /* identity: zero motion */
-    m4_mul(t1, uvToNdc, inv); m4_mul(t2, t1, viewProjPrev); m4_mul(M, t2, ndcToUv);
+    /* All in double. The camera is kilometres from the origin: in float (until 2.0.1) inverse(cur) * prev was not 1 for a camera at rest, but moved near
+     * surfaces by 0.1 to 2 pixels in every frame, so the upscaler averaged their detail away (BUG-18: the table of the dice game, seen from half a metre). */
+    static const double uvToNdc[16] = { 2,0,0,0,  0,-2,0,0,  0,0,1,0,  -1,1,0,1 };
+    static const double ndcToUv[16] = { 0.5,0,0,0,  0,-0.5,0,0,  0,0,1,0,  0.5,0.5,0,1 };
+    double inv[16], t1[16], t2[16], m[16]; int i;
+    if (!m4d_inverse(inv, viewProjCur)) { memset(M, 0, 64); M[0] = M[5] = M[10] = M[15] = 1; return; }   /* identity: zero motion */
+    m4d_mul(t1, uvToNdc, inv); m4d_mul(t2, t1, viewProjPrev); m4d_mul(m, t2, ndcToUv);
+    for (i = 0; i < 16; i++) M[i] = (float)m[i];
 }
 
 /* Camera matrices (static analysis 2026-11-08, agent report in WORKING_NOTES): at post-processing begin the game
@@ -2022,7 +2045,7 @@ static int cam_cut(const float *V, const float *P, const float *d, float dt)   /
                                           log_s(", zoom x1000 "); log_i((int)(z * 1000)); log_s(", ms "); log_i((int)(dt * 1000)); log_s(", frame "); log_u(g_dl.frames)); }
     return cut;
 }
-static int get_view_proj(BYTE *self, float *viewProjCur, float *viewProjPrev)
+static int get_view_proj(BYTE *self, double *viewProjCur, double *viewProjPrev)
 {
     const float *V = (const float *)WH(A_POST_VIEW), *P = (const float *)WH(A_POST_PROJ);
     float d[3], cur[3], dt; int ok = 0;
@@ -2037,7 +2060,7 @@ static int get_view_proj(BYTE *self, float *viewProjCur, float *viewProjPrev)
     dt = cam_time();
     if (g_have_prev) {
         d[0] = cur[0] - g_prev_cam[0]; d[1] = cur[1] - g_prev_cam[1]; d[2] = cur[2] - g_prev_cam[2];
-        if (!cam_cut(V, P, d, dt)) { m4_mul(viewProjCur, V, P); m4_mul(viewProjPrev, g_prev_view, g_prev_proj); ok = 1; } else g_dl.reset = 1;
+        if (!cam_cut(V, P, d, dt)) { m4d_from(viewProjCur, V, P); m4d_from(viewProjPrev, g_prev_view, g_prev_proj); ok = 1; } else g_dl.reset = 1;
     } else { g_dl.reset = 1; cam_cut(V, P, NULL, dt); }
     memcpy(g_prev_cam, cur, sizeof cur);
     memcpy(g_prev_view, V, 64); memcpy(g_prev_proj, P, 64); g_have_prev = 1;
@@ -2503,12 +2526,12 @@ static void dlss_frame(BYTE *self)
             hdr = uav_format(cd.Format) == DXGI_FORMAT_R16G16B16A16_FLOAT;
             if (hdr) { ID3D11Resource *f = hdr_fold(dev, ctx, csrv, rw, rh); if (f) { p_set_res(p, "Color", f); hold_input(f); } else hdr = 0; }
             g_dl.hdr = hdr;
-            { float vpc[16], vpp[16], M[16]; UINT vw = 0, vh = 0; ID3D11ShaderResourceView *vsrv = g_cfg.objectmv ? velocity_view(&vw, &vh) : NULL;
+            { double vpc[16], vpp[16]; float M[16]; UINT vw = 0, vh = 0; ID3D11ShaderResourceView *vsrv = g_cfg.objectmv ? velocity_view(&vw, &vh) : NULL;
               if (vsrv && (vw != rw || vh != rh) && g_dl.frames < 2) LOG(log_s("velocity: buffer "); log_u(vw); log_s("x"); log_u(vh); log_s(" differs from the render size: sampled by uv"));
               if (g_dl.frames < 2) LOG(log_s("dlss: object motion vectors "); log_s(vsrv ? "on" : "off (no velocity view)"));
               if (g_vstat_want > 0) vstat_frame(dev, ctx, vsrv, rw, rh);
               if (get_view_proj(self, vpc, vpp)) {
-                  static float vpp2[16], vpl[16];   /* vstat candidates: which matrix pair does the game's object velocity carry? */
+                  static double vpp2[16], vpl[16];   /* vstat candidates: which matrix pair does the game's object velocity carry? */
                   if (g_vstat_want > 0 && g_vcand == 1) build_reprojection(M, vpc, vpp2);
                   else if (g_vstat_want > 0 && g_vcand == 2) build_reprojection(M, vpp, vpp2);
                   else build_reprojection(M, vpc, vpp);

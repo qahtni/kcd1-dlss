@@ -103,6 +103,37 @@ void unit_entry(void)
       }
       if (r) { r[R_CUT] = 200; exposure_snap(r, 1); T(r[R_CUT] == 200); r[R_CUT] = 0; exposure_snap(r, 0); T(r[R_CUT] == 2);   /* not a counter: hands off */
                r[R_CUT] = 4; exposure_snap(r, 0); T(r[R_CUT] == 4); VirtualFree(r, 0, MEM_RELEASE); } T(r != NULL); }
+    /* BUG-18: a camera at rest kilometres from the origin must give zero motion on near surfaces, and a moving one the motion of the exact matrices */
+    { static const double tr[4][2] = { { 3 / 5.0, 4 / 5.0 }, { 5 / 13.0, 12 / 13.0 }, { 8 / 17.0, 15 / 17.0 }, { 20 / 29.0, 21 / 29.0 } }; static const double zoom[3] = { 1.7, 3.7, 7.6 };   /* cos, sin; fov 60, 30, 15 */
+      double rest = 0, old = 0, moved = 0; int n, u, w, k, j;
+      for (n = 0; n < 48; n++) {
+          const double *a = tr[n & 3], *b = tr[(n >> 2) & 3]; double z = zoom[n % 3], c[3] = { 611.3 + 71.7 * n, 3702.9 - 63.1 * n, 90.1 + 1.3 * n };
+          double R[3][3] = { { b[1], -b[0], 0 }, { a[1] * b[0], a[1] * b[1], a[0] }, { -a[0] * b[0], -a[0] * b[1], a[1] } };   /* right, up, back; looking down at a table */
+          float V[2][16], P[16], M[3][16]; double ex[2][16], vp[2][16];
+          for (k = 0; k < 16; k++) P[k] = 0;
+          P[0] = (float)(z * 9 / 16); P[5] = (float)z; P[10] = 0.25f / 7999.75f; P[11] = -1; P[14] = 0.25f * 8000 / 7999.75f;
+          for (u = 0; u < 2; u++) {
+              double q[3], e[16]; for (k = 0; k < 3; k++) q[k] = c[k] - (u ? 0.004 * (k + 1) : 0);   /* previous camera: some mm away */
+              for (k = 0; k < 16; k++) e[k] = 0;
+              e[15] = 1;
+              for (k = 0; k < 3; k++) { for (j = 0; j < 3; j++) e[j * 4 + k] = R[k][j]; e[12 + k] = -(q[0] * R[k][0] + q[1] * R[k][1] + q[2] * R[k][2]); }
+              for (k = 0; k < 16; k++) { V[u][k] = (float)e[k]; ex[u][k] = e[k]; }
+              { double p[16]; for (k = 0; k < 16; k++) p[k] = P[k]; m4d_mul(ex[u], e, p); }
+              m4d_from(vp[u], V[u], P);
+          }
+          build_reprojection(M[0], vp[0], vp[0]); build_reprojection(M[1], vp[0], vp[1]); build_reprojection(M[2], ex[0], ex[1]);
+          { float f[16], i[16], t[16], t2[16]; static const float A[16] = { 2,0,0,0, 0,-2,0,0, 0,0,1,0, -1,1,0,1 }, B[16] = { 0.5f,0,0,0, 0,-0.5f,0,0, 0,0,1,0, 0.5f,0.5f,0,1 }; double g = 0;
+            m4_mul(f, V[0], P); m4_inverse(i, f); m4_mul(t, A, i); m4_mul(t2, t, f); m4_mul(t, t2, B);   /* the way until 2.0.1 */
+            for (u = 1; u < 10; u++) for (w = 1; w < 10; w++) {
+                float x = u * 0.1f, y = w * 0.1f, d = P[10] * -0.6f + P[14], h[4][4], *mm[4]; d /= 0.6f; mm[0] = M[0]; mm[1] = M[1]; mm[2] = M[2]; mm[3] = t;   /* 60 cm away */
+                for (k = 0; k < 4; k++) for (j = 0; j < 4; j++) h[k][j] = x * mm[k][j] + y * mm[k][4 + j] + d * mm[k][8 + j] + mm[k][12 + j];
+                #define PX(k, ox, oy) (g = (h[k][0] / h[k][3] - (ox)) * 2258.0, g = g < 0 ? -g : g, g += (h[k][1] / h[k][3] - (oy)) * 1270.0 < 0 ? -(h[k][1] / h[k][3] - (oy)) * 1270.0 : (h[k][1] / h[k][3] - (oy)) * 1270.0)
+                PX(0, x, y); if (g > rest) rest = g; PX(3, x, y); if (g > old) old = g; PX(1, h[2][0] / h[2][3], h[2][1] / h[2][3]); if (g > moved) moved = g;
+            } }
+      }
+      T(rest < 0.002); T(old > 0.3); T(moved < 3.0);   /* moved: what is left is the rounding of the game's own view matrix (0.24 mm) */
+      { char nb[64]; int q = 0, x[3], k2; x[0] = (int)(rest * 10000); x[1] = (int)(old * 10000); x[2] = (int)(moved * 10000); t_out("      camera at rest, 1/10000 pixel: now / before / moving:");
+        for (k = 0; k < 3; k++) { int y = x[k], dg[12], z = 0; do { dg[z++] = y % 10; y /= 10; } while (y); nb[0] = ' '; for (k2 = 0; k2 < z; k2++) nb[1 + k2] = (char)('0' + dg[z - 1 - k2]); nb[1 + z] = 0; t_out(nb); } t_out("\n"); (void)q; } }
     /* every shader the plugin compiles at run time */
     dc = LoadLibraryW(L"d3dcompiler_47.dll"); compile = dc ? (PFN_D3DCompile)(void *)GetProcAddress(dc, "D3DCompile") : NULL;
     T(compile != NULL);

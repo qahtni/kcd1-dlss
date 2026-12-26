@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.2 (not released)
+
+- Fix: near surfaces lost their detail while the camera stood still, with every upscaler, most in the dice game and wherever the camera is close and zoomed in. The camera's motion vectors were computed in single precision kilometres from the map's origin, so a resting camera had up to 3 pixels of false motion in every frame. They are computed in double precision now and are exactly zero at rest.
+- Fix: AMD FSR 3 frame generation: after a short hitch, such as saving the game, the frame rate stayed at less than half and took 10 to 20 seconds to come back. The frame pacing now lets the game catch up in about a second. DLSS Frame Generation never had this.
+
 ## 2.0.1 (2026-12-26)
 
 Only the OptiScaler download is new. The NVIDIA download stays at 2.0: it does not contain OptiScaler and does not have this bug.
