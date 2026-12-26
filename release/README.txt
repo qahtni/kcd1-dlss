@@ -167,6 +167,10 @@ MacBook Air M5 (macOS 27.2, CrossOver 26.3).
 
 CHANGES
 @VERSION@
+- Fixed: hair flickered at its edges in front of a blurred background, most of
+  all in conversations. It also keeps its thin strands there now.
+- Fixed: water ripples moved unevenly below 40 fps.
+2.0.2
 - Fixed: things close to the camera turned blurry while the picture stood still,
   most of all the table of the dice game.
 - Fixed: with AMD FSR 3 frame generation the frame rate took 10 to 20 seconds to
