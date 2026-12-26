@@ -67,7 +67,7 @@ s_dcs() {   # a real D3D11 device (wined3d) on a virtual display: dcs_test, then
 s_hostmac() {
   local d=$T/host-macmode; mkdir -p $d; x86_64-w64-mingw32-gcc -O2 -o $d/host_test.exe test/host_test.c || return 1
   cp out/KCDDLSS.asi $d/KCDDLSS.asi; printf 'Mode = Performance\r\nGIFullRes = 2\r\nInventoryFix = 0\r\nSharpness = 0.5\r\nFrameGeneration = 2\r\nMacMode = 1\r\n' > $d/KCDDLSS.ini
-  { cat test/checks.txt; echo; echo '+mac: running on macOS (Linux'; echo '+mac: frame generation is not available on a Mac: off'; echo '-CRASH'; } > $d/checks.txt
+  { grep -v '^+water:' test/checks.txt; echo; echo '+water: not tested on a Mac: ripples unchanged'; echo '-water: hook installed'; echo '+mac: running on macOS (Linux'; echo '+mac: frame generation is not available on a Mac: off'; echo '-CRASH'; } > $d/checks.txt
   ( cd $d && timeout 120 wine ./host_test.exe . "$(winepath -w "$DLL")" checks.txt )
 }
 s_host() {  # s_host release|debug

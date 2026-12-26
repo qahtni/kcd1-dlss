@@ -260,6 +260,7 @@ static void platform_apply(void)   /* after the ini; again at the first device (
     if (!g_mac) return;
     LOG(log_s("mac: running on macOS ("); log_s(g_host_sys); log_s(" "); log_s(g_host_rel); log_s(")"); if (g_mac_cfg == 1) log_s(", forced by MacMode"));
     if (g_cfg.fg && !g_mac_fg) { g_cfg.fg = 0; LOGC(log_s("mac: frame generation is not available on a Mac: off")); }
+    { char m0[] = "mode 0"; water_command(m0); }   /* a Mac seen only now, after the ripples were hooked: see water_install */
 }
 static int fg_parse(const char *w) { int n = ci_eq(w, "on") ? 2 : (int)parse_num(w); return n <= 0 ? 0 : n == 1 ? 2 : n > 6 ? 6 : n; }
 static void ini_path(WCHAR *path, const WCHAR *file) { path[0] = 0; wcat(path, MAX_PATH + 40, g_dir); wcat(path, MAX_PATH + 40, file); }
@@ -681,13 +682,14 @@ static DWORD WINAPI water_thread(LPVOID arg)
     BYTE *wh = NULL; int i;
     (void)arg;
     for (i = 0; i < 600 && !(wh = (BYTE *)GetModuleHandleW(L"WHGame.dll")); i++) Sleep(100);
-    if (wh) water_start(wh);
+    if (wh && water_start(wh) && g_mac) { char m0[] = "mode 0"; water_command(m0); }
     return 0;
 }
 static void water_install(void)
 {
     HANDLE th;
     if (!g_cfg.ripples) { LOG(log_s("water: SmoothRipples 0: ripples unchanged")); return; }
+    if (g_mac) { LOG(log_s("water: not tested on a Mac: ripples unchanged")); return; }   /* readable() accepts Metal's objects there, so the module would run */
     if (!water_claim()) { LOG(log_s("water: the 30 FPS Grass & Water Fix does the ripples already: nothing to do")); return; }
     th = CreateThread(NULL, 0, water_thread, NULL, 0, NULL); if (th) CloseHandle(th);
 }

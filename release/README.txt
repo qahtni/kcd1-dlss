@@ -121,6 +121,7 @@ GIFullRes = 1: finer global illumination, which looks blocky at DLSS render
   start; change it if you like.)
 InventoryFix = 1: smooth outline of the character in the inventory.
 SmoothRipples = 1: water ripples move at the full frame rate. 0 = the game's own.
+@STD@  Not on a Mac.
 ShowInfo = 0: 1 always shows the status line.
 For special cases, add the line yourself:
 NgxDll = OptiScaler.dll: use this file in Bin\Win64 as the upscaler.
@@ -165,7 +166,13 @@ Tested on Windows 11 (RTX 4070), Bazzite Linux (RX 9070 XT), a Steam Deck and a
 MacBook Air M5 (macOS 27.2, CrossOver 26.3).
 
 CHANGES
-@OPTI@@VERSION@
+@VERSION@
+- Fixed: things close to the camera turned blurry while the picture stood still,
+  most of all the table of the dice game.
+- Fixed: with AMD FSR 3 frame generation the frame rate took 10 to 20 seconds to
+  come back after saving the game. Now about 1 to 2.
+- New: smooth water ripples, from the 30 FPS Grass & Water Fix.
+@OPTI@2.0.1
 @OPTI@- Fixed: on Linux and Steam Deck with Frame Generation on, the game froze for good
 @OPTI@  after a change of the DLSS mode.
 2.0
