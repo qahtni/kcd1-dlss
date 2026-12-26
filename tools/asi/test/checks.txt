@@ -7,6 +7,8 @@
 +addr: 28/28 resolved
 +Steam build: self-check on
 +grass fix applied: hook at WHGame.dll+0x522f96
++water: hook installed at WHGame.dll+0x2086cfc
++water: ripple fix applied
 +sharpen: forced conversation sharpening (Set 0.7) disabled: 3 bytes NOPed
 +velocity: $VelocityObjects format eTF 0x0b R8G8S -> 0x0e R16G16F at 2 creation site(s)
 +dlss: jitter zeroing NOPed at WHGame.dll+0x3e243f

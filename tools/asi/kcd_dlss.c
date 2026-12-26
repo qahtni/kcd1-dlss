@@ -16,6 +16,7 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include "sig.h"
+#include "water/water.h"
 #include "addr_sig.h"   /* run-time address table (gen_addr.py, ADDR_CONTRACT.md) */
 
 #ifdef KCDDLSS_DEBUG
@@ -56,8 +57,8 @@ static WCHAR g_dir[MAX_PATH + 8];          /* folder of the plugin (Bin\Win64), 
 /* KCDDLSS.ini next to the plugin: Key = Value per line. Defaults below. */
 /* mode: -1 Auto (the game's resolution decides), else the NGX PerfQuality value (0 Performance, 1 Balanced, 2 Quality, 3 UltraPerformance, 4 UltraQuality [0.7.4: 0.83 render scale, factor table only], 5 Native = off, 6 DLAA [1.0.0: DLSS at the output size, created as PerfQuality 5]);
  * preset: 0 Transformer, 1 CNN, 2 Default, 3 one letter (preset_val) for every mode; mipoff: added to log2(render/native) (NVIDIA/AMD -1.0, Intel 0) */
-static struct { int mipbias, objectmv, probe, jitter, velpatch, dlss, mode, preset, preset_val, showinfo, prereq, gifull, menurows, saveres, invfix, deckdone, fg, fgml, fgtype; float sharpness, mipoff, blur; char exec[512]; WCHAR ngxdll[64]; }
-    g_cfg = { .mipbias = 1, .objectmv = 1, .probe = 1, .jitter = 1, .velpatch = 1, .dlss = 1, .mode = -1, .prereq = 1, .gifull = 1, .menurows = 1, .saveres = 1, .invfix = 1, .mipoff = -1.0f, .blur = 1.0f };
+static struct { int mipbias, objectmv, probe, jitter, velpatch, dlss, mode, preset, preset_val, showinfo, prereq, gifull, menurows, saveres, invfix, ripples, deckdone, fg, fgml, fgtype; float sharpness, mipoff, blur; char exec[512]; WCHAR ngxdll[64]; }
+    g_cfg = { .mipbias = 1, .objectmv = 1, .probe = 1, .jitter = 1, .velpatch = 1, .dlss = 1, .mode = -1, .prereq = 1, .gifull = 1, .menurows = 1, .saveres = 1, .invfix = 1, .ripples = 1, .mipoff = -1.0f, .blur = 1.0f };
 static int g_log_open;
 static int g_vdil = -1;   /* 0.8.2: VelocityDilate (-1 auto by render height, 0 off, 1..4 pixels), see the MV pass */
 static int g_log_temp;   /* 0.8.1: the log went to %TEMP% because the plugin folder is not writable */
@@ -298,6 +299,7 @@ static void cfg_load(void)
         else if (ci_eq(k, "probe")) g_cfg.probe = (int)parse_num(v);
         else if (ci_eq(k, "sharpness")) g_cfg.sharpness = parse_num(v);
         else if (ci_eq(k, "stableblur")) g_cfg.blur = parse_num(v);
+        else if (ci_eq(k, "smoothripples")) g_cfg.ripples = (int)parse_num(v);
         else if (ci_eq(k, "showinfo")) g_cfg.showinfo = parse_num(v) != 0;
         else if (ci_eq(k, "jitter")) g_cfg.jitter = (int)parse_num(v);
         else if (ci_eq(k, "velocitypatch")) g_cfg.velpatch = (int)parse_num(v);
@@ -555,7 +557,7 @@ static const char *ngx_why(void)   /* why NGX has no DLSS here, in words a playe
     return "this graphics card has no DLSS (GeForce RTX only). The OptiScaler download gives it FSR or XeSS";
 }
 
-/* ---- 30 FPS Grass Fix (merged from KCDGrassFix 1.0.0, same code, same signature) ----
+/* ---- 30 FPS Grass Fix (from the 30 FPS Grass & Water Fix 1.2.0, same code, same signature) ----
  * The game simulates grass in fixed 35 ms steps and holds the pose in between. The patch adds a small
  * piece of code after the simulation that shifts each grass point along its speed by the time still
  * missing to the next step, so the drawn pose moves every frame. Found by bytes, not by address. */
@@ -634,8 +636,8 @@ static void grass_patch(BYTE *base)
         end = s + n - (SIG_PRE_LEN + HOOK_LEN + SIG_POST_LEN);
         for (p = s; p <= end; p++) {
             SIZE_T k;
-            if (p[0] != SIG_PRE[0] || p[1] != SIG_PRE[1] || p[2] != SIG_PRE[2] || p[3] != SIG_PRE[3]) continue;
-            for (k = 4; k < SIG_PRE_LEN; k++) if (SIG_PRE_MASK[k] && p[k] != SIG_PRE[k]) break;
+            if (p[0] != SIG_PRE[0] || p[1] != SIG_PRE[1] || p[2] != SIG_PRE[2]) continue;
+            for (k = 3; k < SIG_PRE_LEN; k++) if (SIG_PRE_MASK[k] && p[k] != SIG_PRE[k]) break;
             if (k == SIG_PRE_LEN) { if (!hits) hit = p; hits++; }
         }
     }
@@ -644,7 +646,7 @@ static void grass_patch(BYTE *base)
     if (!same(hook + HOOK_LEN, SIG_POST, SIG_POST_LEN)) { LOGC(log_s("grass: code after the grass loop differs: unsupported game version, grass unchanged")); return; }
     if (!same(hook, HOOK_ORIG, HOOK_LEN)) {
         if (hook[0] == 0xE9 && hook[5] == 0x0F && hook[6] == 0x1F && hook[7] == 0x44 && hook[8] == 0 && hook[9] == 0)
-            LOG(log_s("grass: already fixed (patched WHGame.dll or the standalone KCDGrassFix.asi): nothing to do"));
+            LOG(log_s("grass: already fixed (by the 30 FPS Grass & Water Fix or a patched WHGame.dll): nothing to do"));
         else
             LOGC(log_s("grass: loop already changed by something else: grass unchanged"));
         return;
@@ -652,6 +654,7 @@ static void grass_patch(BYTE *base)
     code = alloc_near(hook);
     if (!code) { LOGC(log_s("grass: no free memory near WHGame.dll: grass unchanged")); return; }
     memcpy(code, CAVE, CAVE_LEN);
+    memcpy(code, hit, 7);   /* mov rax,[rbp+root index]: the same instruction as at the start of the pattern, with this build's stack slot */
     rel = (INT64)(ULONG_PTR)(hook + HOOK_LEN) - (INT64)(ULONG_PTR)(code + CAVE_TAIL_OFF + 5);
     if (rel > 0x7fffffffLL || rel < -0x7fffffffLL - 1) { VirtualFree(code, 0, MEM_RELEASE); LOGC(log_s("grass: new code out of jump range: grass unchanged")); return; }
     put32(code + CAVE_TAIL_OFF + 1, rel);
@@ -666,6 +669,27 @@ static void grass_patch(BYTE *base)
     FlushInstructionCache(GetCurrentProcess(), hook, HOOK_LEN);
     g_grass_base = base;
     LOG(log_s("grass fix applied: hook at WHGame.dll+"); log_x((ULONG_PTR)(hook - base)); log_s(", new code at "); log_x((ULONG_PTR)code));
+}
+
+/* ---- smooth water ripples (from the 30 FPS Grass & Water Fix 1.2.0: water/ is a copy of its src/water/) ----
+ * The game steps its ripples every 25 ms and shows each step until the next one; the module shows a blend on every frame. Its search
+ * takes a moment, so it runs in a thread. When the standalone mod is there too, the plugin that loads first does the job. */
+void water_log(const char *line) { LOG(log_s("water: "); log_s(line)); }
+int water_readable(const void *p, SIZE_T n) { return p && readable(p, n); }
+static DWORD WINAPI water_thread(LPVOID arg)
+{
+    BYTE *wh = NULL; int i;
+    (void)arg;
+    for (i = 0; i < 600 && !(wh = (BYTE *)GetModuleHandleW(L"WHGame.dll")); i++) Sleep(100);
+    if (wh) water_start(wh);
+    return 0;
+}
+static void water_install(void)
+{
+    HANDLE th;
+    if (!g_cfg.ripples) { LOG(log_s("water: SmoothRipples 0: ripples unchanged")); return; }
+    if (!water_claim()) { LOG(log_s("water: the 30 FPS Grass & Water Fix does the ripples already: nothing to do")); return; }
+    th = CreateThread(NULL, 0, water_thread, NULL, 0, NULL); if (th) CloseHandle(th);
 }
 
 /* ---- D3D11CreateDevice interception via WHGame.dll's GetProcAddress import ---- */
@@ -2703,6 +2727,7 @@ static void exec_commands(char *p, const char *src)
 #ifdef KCDDLSS_DEBUG
         if (streq(name, "dlss")) { g_cfg.dlss = (int)parse_num(val); dl_drop_feature(); LOG(log_s("exec("); log_s(src); log_s("): DLSS evaluate "); log_i(g_cfg.dlss)); continue; }
 #endif
+        if (streq(name, "smoothripples")) { char m[] = "mode 0", st[] = "stats"; m[5] = (char)(parse_num(val) ? '1' : '0'); water_command(ci_eq(val, "stats") ? st : m); continue; }   /* 0, 1 or stats; needs the fix on at the start */
         if (streq(name, "stableblur")) { g_cfg.blur = parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): stable blur "); log_i((int)(g_cfg.blur * 100)); log_s("%")); continue; }
         if (streq(name, "sharpen")) { g_cfg.sharpness = parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): sharpening "); log_i((int)(g_cfg.sharpness * 100)); log_s("%")); continue; }
 #if DBG
@@ -4446,6 +4471,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
         platform_detect();
         cfg_load();
         platform_apply();
+        water_install();
         ntdll = GetModuleHandleW(L"ntdll.dll");
         reg = ntdll ? (REGISTER_FN)(void *)GetProcAddress(ntdll, "LdrRegisterDllNotification") : NULL;
         if (!reg || reg(0, on_dll, NULL, &cookie) != 0) reg = NULL;

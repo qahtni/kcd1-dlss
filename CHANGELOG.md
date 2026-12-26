@@ -2,6 +2,8 @@
 
 ## 2.0.2 (not released)
 
+- New: the water part of the [30 FPS Grass & Water Fix](https://github.com/qahtni/kcd1-30fps-grass-fix) is built in too. The game simulates ripples 30 to 40 times a second and shows each step until the next one; now every frame shows a blend of the last two steps. `SmoothRipples = 0` in `KCDDLSS.ini` turns it off. With the separate plugin in the folder too, only one of the two does it.
+- The built-in grass fix finds its code with a wider pattern (stack slots may differ), for other builds of the game.
 - Fix: near surfaces lost their detail while the camera stood still, with every upscaler, most in the dice game and wherever the camera is close and zoomed in. The camera's motion vectors were computed in single precision kilometres from the map's origin, so a resting camera had up to 3 pixels of false motion in every frame. They are computed in double precision now and are exactly zero at rest.
 - Fix: AMD FSR 3 frame generation: after a short hitch, such as saving the game, the frame rate stayed at less than half and took 10 to 20 seconds to come back. The frame pacing now lets the game catch up in about a second. DLSS Frame Generation never had this.
 

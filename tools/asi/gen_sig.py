@@ -2,9 +2,10 @@
 """Generate sig.h for the ASI plugin from the stock WHGame.dll and the proven cave.bin.
 usage: gen_sig.py STOCK_WHGAME_DLL CAVE_BIN TAIL_OFFSET_HEX OUT_H"""
 import sys, re, hashlib
+import capstone
 dll, cave_path, tail_hex, out = sys.argv[1:5]
 d = open(dll, 'rb').read()
-assert hashlib.sha256(d).hexdigest() == 'cf9f6dc384edcf35c20647a912745ddb8adb5ba65953e329c24e89dd9c4381aa', 'not the stock 1.9.6 Steam WHGame.dll'
+assert hashlib.sha256(d).hexdigest() == 'cf9f6dc384edcf35c20647a912745ddb8adb5ba65953e329c24e89dd9c4381aa', 'not the stock WHGame.dll of Steam 1.9.8 (build 22623230)'
 BASE, TEXT_RVA, TEXT_RAW, TEXT_VSIZE = 0x180000000, 0x1000, 0x400, 0x218473a
 off = lambda va: va - BASE - TEXT_RVA + TEXT_RAW
 PRE_A, HOOK, RET, POST_B = 0x180522ecd, 0x180522f96, 0x180522fa0, 0x180522fc2
@@ -16,6 +17,14 @@ assert hook.hex() == '4883c218f3410f59348f'
 w = 0x180522ee8 - PRE_A
 assert pre[w-4:w] == bytes.fromhex('f30f593d')
 mask = bytearray(b'\x01' * len(pre)); mask[w:w+4] = b'\x00' * 4
+# stack slots of the function (any rbp displacement) and jump distances may differ in another build: wildcards
+md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64); md.detail = True
+end = PRE_A
+for i in md.disasm(pre, PRE_A):
+    o = i.address - PRE_A; end = i.address + i.size
+    if i.disp_offset and '[rbp' in i.op_str: mask[o + i.disp_offset:o + i.disp_offset + i.disp_size] = b'\x00' * i.disp_size
+    if i.mnemonic.startswith('j') and i.size == 6: mask[o+2:o+6] = b'\x00' * 4
+assert end == HOOK and len(mask) == len(pre)
 assert pre[:7] == bytes.fromhex('488b8530020000')          # mov rax,[rbp+0x230]
 text = d[TEXT_RAW:TEXT_RAW + TEXT_VSIZE]
 rx = re.compile(b''.join(re.escape(pre[i:i+1]) if mask[i] else b'.' for i in range(len(pre))), re.S)
@@ -34,4 +43,4 @@ open(out, 'w').write(
     'static const unsigned char SIG_POST[SIG_POST_LEN] = {%s};\n'
     'static const unsigned char CAVE[CAVE_LEN] = {%s};\n'
     % (len(pre), len(post), len(hook), len(cave), tail, HOOK - BASE, arr(pre), arr(mask), arr(hook), arr(post), arr(cave)))
-print('sig.h: prefix %d bytes (4 wildcards), hook %d, suffix %d, cave %d; prefix unique in stock .text' % (len(pre), len(hook), len(post), len(cave)))
+print('sig.h: prefix %d bytes (%d wildcards), hook %d, suffix %d, cave %d; prefix unique in stock .text' % (len(pre), mask.count(0), len(hook), len(post), len(cave)))

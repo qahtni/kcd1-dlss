@@ -10,7 +10,7 @@ The game renders the 3D picture at a lower resolution and
 @STD@NVIDIA DLSS builds the full-resolution picture from it: more frames per second,
 @OPTI@FSR or XeSS builds the full-resolution picture from it: more frames per second,
 clean edges, menus and HUD at full sharpness. Frame generation is included (off by
-default), and so is the 30 FPS Grass Fix. No game file is changed.
+default), and so is the 30 FPS Grass & Water Fix. No game file is changed.
 
 WHICH DOWNLOAD
 - GeForce RTX (20 series or newer), or a Mac: the standard download.
@@ -120,6 +120,7 @@ GIFullRes = 1: finer global illumination, which looks blocky at DLSS render
   sizes otherwise. 0 = the game's own, faster. (Steam Deck: 0 from the first
   start; change it if you like.)
 InventoryFix = 1: smooth outline of the character in the inventory.
+SmoothRipples = 1: water ripples move at the full frame rate. 0 = the game's own.
 ShowInfo = 0: 1 always shows the status line.
 For special cases, add the line yourself:
 NgxDll = OptiScaler.dll: use this file in Bin\Win64 as the upscaler.

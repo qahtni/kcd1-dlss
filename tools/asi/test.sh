@@ -32,7 +32,7 @@ s_resolver() { x86_64-w64-mingw32-gcc -O2 -o $T/addr_test.exe addr_test.c && win
 s_unit() {   # unit_test, then game_test (console, profile and options page of the game, imitated)
   local t bad=0; for t in unit game; do
     x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
-      -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,${t}_entry -I. -isystem ffx -o $T/${t}_test.exe test/${t}_test.c out/fgsl.o \
+      -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,${t}_entry -I. -isystem ffx -o $T/${t}_test.exe test/${t}_test.c out/fgsl.o out/water.o \
       -lkernel32 -ladvapi32 -luser32 || return 1
     mkdir -p $T/$t; ( cd $T/$t && rm -f KCDDLSS.ini && timeout 120 wine ../${t}_test.exe ) || bad=1
   done
@@ -41,7 +41,7 @@ s_unit() {   # unit_test, then game_test (console, profile and options page of t
 s_mac() {
   local n=../../work/mac/ngxtest
   x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
-    -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,mac_entry -I. -isystem ffx -o $T/mac_test.exe test/mac_test.c out/fgsl.o \
+    -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,mac_entry -I. -isystem ffx -o $T/mac_test.exe test/mac_test.c out/fgsl.o out/water.o \
     -lkernel32 -ladvapi32 -luser32 || return 1
   mkdir -p $T/mac; [ -x $n/build.sh ] && { $n/build.sh && cp $n/nvngx.dll $T/mac/ || return 1; }
   ( cd $T/mac && timeout 120 wine ../mac_test.exe )
@@ -50,7 +50,7 @@ s_dcs() {   # a real D3D11 device (wined3d) on a virtual display: dcs_test, then
   command -v xvfb-run >/dev/null || { echo "ok skipped: no xvfb-run"; return 0; }
   local t; for t in dcs gpu; do
     x86_64-w64-mingw32-gcc -DKCDDLSS_DEBUG -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
-      -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,${t}_entry -I. -isystem ffx -o $T/${t}_test.exe test/${t}_test.c out/fgsl.o \
+      -fno-tree-loop-distribute-patterns -mno-stack-arg-probe -nostdlib -nostartfiles -Wl,-e,${t}_entry -I. -isystem ffx -o $T/${t}_test.exe test/${t}_test.c out/fgsl.o out/water.o \
       -lkernel32 -ladvapi32 -luser32 || return 1
   done
   mkdir -p $T/dcs; cp ../../work/mac/dxmt072/d3d11-crossover.dll $T/dcs/ 2>/dev/null
