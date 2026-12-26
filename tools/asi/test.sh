@@ -7,6 +7,7 @@
 #        6 hot-reload swap test, when tools/asi-hot is there
 #        7 Mac paths: test/mac_test.c (wine; with DXMT's NGX code when work/mac/ngxtest is there) and the host test with MacMode = 1
 #        8 test/dcs_test.c: SwapDeviceContextState for DXMT before 0.81, on a real D3D11 device (wine + xvfb-run), against Wine's own
+#        9 water/test_blend.c: the ripple blend at 23 frame rates, against the game's own step rule
 # Cannot test: the picture, the GPU driver / DLSS itself, other store builds of the game (no DLL here). See test/README.md.
 set -u
 cd "$(dirname "$0")"
@@ -28,6 +29,7 @@ s_build() {
   echo "ok both plugins built, $w known warnings, release $(sha256sum out/KCDDLSS.asi | cut -c1-12)"
 }
 s_table() { python3 addr_check.py addr_sig.h "$DLL" --steam; }
+s_blend() { cc -O2 -o $T/test_blend water/test_blend.c -lm && $T/test_blend; }
 s_resolver() { x86_64-w64-mingw32-gcc -O2 -o $T/addr_test.exe addr_test.c && wine $T/addr_test.exe "$(winepath -w "$DLL")"; }
 s_unit() {   # unit_test, then game_test (console, profile and options page of the game, imitated)
   local t bad=0; for t in unit game; do
@@ -82,8 +84,9 @@ par() {  # par NAME CMD...: like step, in the background; result line and exit c
   pids="$pids $!"; names="$names $1"
 }
 pids=""; names=""
-par table s_table          # these two do not need the build
+par table s_table          # these three do not need the build
 par resolver s_resolver
+par blend s_blend
 step build s_build
 par unit s_unit
 par host-rel s_host release

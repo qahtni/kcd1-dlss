@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix: below 40 fps the smoothed water ripples moved unevenly (at 30 fps 1.33, 1.33, then 0.33 steps per frame). They now move one even step per frame there, like the game's own. Nothing changes above 40 fps.
+
 ## 2.0.2 (2026-12-26)
 
 - New: the water part of the [30 FPS Grass & Water Fix](https://github.com/qahtni/kcd1-30fps-grass-fix) is built in too. The game simulates ripples 30 to 40 times a second and shows each step until the next one; now every frame shows a blend of the last two steps. `SmoothRipples = 0` in `KCDDLSS.ini` turns it off. With the separate plugin in the folder too, only one of the two does it. Not on a Mac, where it is untested.
