@@ -4,6 +4,7 @@
 
 - Fix: hair flickered at its edge in front of a blurred background, most in conversations and with thin hair (Hans Capon). The game mixes the blur in by depth, but the soft ends of hair have no depth of their own: they were painted over with the blurred background, other strands in every frame, with black specks beside them. Those pixels keep the original picture now, so hair is also fuller. `StableBlur = 0` turns this off too.
 - Fix: below 40 fps the smoothed water ripples moved unevenly (at 30 fps 1.33, 1.33, then 0.33 steps per frame). They now move one even step per frame there, like the game's own. Nothing changes above 40 fps.
+- Thanks to MBaltz (#2: the cause of the OptiScaler start-up hang, fixed since November) and matfax (#1: the addresses of the Epic version 1.9.8b, which matched the search patterns here as far as they could be compared).
 
 ## 2.0.2 (2026-12-26)
 
