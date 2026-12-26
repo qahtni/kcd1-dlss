@@ -114,8 +114,7 @@ Sharpness = 0 to 1. The menu's steps are 0, 0.3, 0.6, 0.9.
 @STD@FrameGeneration = 0 (off) or 2; GeForce RTX 50 also 3 or 4.
 @OPTI@FrameGeneration = 0 (off) or 2.
 StableBlur = 1: calms sparkling highlights in blurred backgrounds
-                and flickering hair in front of them
-  (conversations, menus). 0 = off.
+  (conversations, menus) and flickering hair in front of them. 0 = off.
 MipBiasOffset = -1.0: texture detail. Closer to 0 = softer, less shimmer.
 GIFullRes = 1: finer global illumination, which looks blocky at DLSS render
   sizes otherwise. 0 = the game's own, faster. (Steam Deck: 0 from the first
