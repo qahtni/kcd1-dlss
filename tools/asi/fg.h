@@ -384,6 +384,29 @@ static void fg_configure(int on, UINT64 id)
     if (r != FFX_API_RETURN_OK) FG_LOG_ERR("configure", r);
     if (g_fg.on != on) { g_fg.on = on; LOG(log_s("fg: generation "); log_s(on ? "on" : "off")); }
 }
+/* AMD's swap chain shows both frames of a pair after half the average of the last 10 frame times, less a safety margin of 0.1 ms, and the game waits for that. After a
+ * hitch of 40 to 100 ms per frame (saving the game) the average holds the game at the slow pace and only shrinks by the margin: 25 fps for 17 seconds, with the graphics
+ * card half idle (measured 2026-12-26; above 100 ms the library starts afresh). So while frames take longer than the best of the last 10 to 20 seconds, the margin is
+ * wider, up to 6 % of the frame time: back at full speed in about a second. In steady play it stays at the library's 0.1 ms. */
+static struct { float h[10], best[2], margin; unsigned n; DWORD t; int off, hitch, hitch_ms, log_s; } g_pace;
+static void fg_pace(void)   /* once per frame that gets a generated one */
+{
+    float a = 0, b, m = 0.1f; int i; DWORD now = GetTickCount(); static int said;
+    struct ffxConfigureDescFrameGenerationSwapChainKeyValueDX12 k; FfxApiSwapchainFramePacingTuning t;
+    if (g_fg.ms > 100.0f) { g_pace.n = 0; return; }
+    g_pace.h[g_pace.n++ % 10] = g_fg.ms; if (g_pace.n < 10) return;
+    for (i = 0; i < 10; i++) a += g_pace.h[i] * 0.1f;
+    if (g_pace.n == 10 && !(g_pace.best[0] > 0)) { g_pace.best[0] = g_pace.best[1] = a; g_pace.t = now; }
+    if (now - g_pace.t > 10000) { g_pace.best[1] = g_pace.best[0]; g_pace.best[0] = a; g_pace.t = now; } else if (a < g_pace.best[0]) g_pace.best[0] = a;
+    b = g_pace.best[0] < g_pace.best[1] ? g_pace.best[0] : g_pace.best[1];
+    if (a > b * 1.05f && !g_pace.off) { m = (a - b) * 0.25f; if (m > a * 0.06f) m = a * 0.06f; if (m < 0.1f) m = 0.1f; }
+    if (m > g_pace.margin - 0.1f && m < g_pace.margin + 0.1f && (m > 0.1f || !(g_pace.margin > 0.1f))) return;
+    memset(&t, 0, sizeof t); t.safetyMarginInMs = m; t.varianceFactor = 0.1f;
+    memset(&k, 0, sizeof k); k.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_KEYVALUE_DX12; k.key = FFX_API_CONFIGURE_FG_SWAPCHAIN_KEY_FRAMEPACINGTUNING; k.ptr = &t;
+    if (g_fg.Configure(&g_fg.scctx, &k.header) != FFX_API_RETURN_OK) { FG_LOG_ERR("frame pacing", 0); g_pace.off = 1; return; }
+    if (m > 1.0f && g_pace.margin <= 0.1f && said < 3) { said++; LOG(log_s("fg: slower than a moment ago ("); log_u((unsigned)(a * 10)); log_s(" instead of "); log_u((unsigned)(b * 10)); log_s(" tenths of a ms): the frame pacing lets the game catch up")); }
+    g_pace.margin = m;
+}
 static void fg_prepare(ID3D12GraphicsCommandList *l)
 {
     struct ffxDispatchDescFrameGenerationPrepareV2 p; ffxReturnCode_t r; int k;
@@ -548,6 +571,9 @@ static HRESULT fg_present_(UINT sync, UINT flags)
     int s = (int)(g_fg.presents % FG_RING); UINT idx; ID3D12GraphicsCommandList *l = g_fg.list[s]; ID3D12CommandList *cl[1]; HRESULT hr; LARGE_INTEGER t; int on = g_cfg.fg != 0;
     ID3D12Resource *src = g_fg.ten ? g_fg.fin.t12 : g_fg.bb.t12;
     if (!g_fg.buf[0] && !fg_bufs()) return fg_lost(S_OK);
+#ifdef KCDDLSS_DEBUG
+    if (g_pace.hitch > 0) { g_pace.hitch--; Sleep((DWORD)g_pace.hitch_ms); }   /* console: fghitch, the slow frames of a save */
+#endif
     if (g_fg.hold > 0) { g_fg.hold--; g_fg.have = 0; g_fg.reset = 1; }   /* the window is changing: NVIDIA wants its frame generation off then */
     QueryPerformanceCounter(&t);
     if (g_fg.t_last.QuadPart && g_fg.freq.QuadPart) g_fg.ms = (float)(t.QuadPart - g_fg.t_last.QuadPart) * 1000.0f / (float)g_fg.freq.QuadPart;
@@ -567,7 +593,7 @@ static HRESULT fg_present_(UINT sync, UINT flags)
         if (on && g_fg.have && !g_fg.fg_failed) g_fg.gen = g_fg.reset ? 2 : 1; else { if (on && g_fg.on) g_fg.skipped++; g_fg.reset = 1; }
     } else if (on && g_fg.have && !g_fg.fg_failed && fg_ctx()) {
         g_fg.id++; g_fg.gen = g_fg.reset ? 2 : 1;
-        fg_configure(1, g_fg.id); fg_prepare(l);
+        fg_configure(1, g_fg.id); fg_pace(); fg_prepare(l);
         g_fg.reset = 0;
     } else {
         if (on && g_fg.on) g_fg.skipped++;
@@ -590,7 +616,7 @@ static HRESULT fg_present_(UINT sync, UINT flags)
     g_fg.presents++;
     if (g_fg.fs && g_fg.presents % 64 == 1) fg_cover();
     { DWORD now = GetTickCount(); if (!g_fg.t_stat) g_fg.t_stat = now;
-      if (g_fg.presents == 600 || g_fg.presents == 6000 || (DBG && (int)(now - g_fg.t_stat) > 10000)) {
+      if (g_fg.presents == 600 || g_fg.presents == 6000 || (DBG && (int)(now - g_fg.t_stat) > (g_pace.log_s > 0 && g_pace.log_s-- ? 1000 : 10000))) {
           DWORD dt = now - g_fg.t_stat; if (!dt) dt = 1;
           LOG(log_s("fg: "); log_u(g_fg.presents); log_s(" game frames, "); log_u(g_fg.made); log_s(" generated, "); log_u(g_fg.skipped); log_s(" without DLSS input, "); log_u(g_fg.errs); log_s(" errors, sync "); log_u(sync); log_s("; since the last line "); log_u((g_fg.presents - g_fg.stat_p) * 1000 / dt); log_s(" + "); log_u((g_fg.made - g_fg.stat_m) * 1000 / dt); log_s(" fps"));
           g_fg.t_stat = now; g_fg.stat_p = g_fg.presents; g_fg.stat_m = g_fg.made; } }

@@ -2659,6 +2659,8 @@ static void exec_commands(char *p, const char *src)
         while (i > 0 && val[i - 1] == ' ') val[--i] = 0;
         if (streq(name, "gifull")) { gi_set((int)parse_num(val), src); continue; }   /* GI size on/off, same as the console variable r_DLSSGI */
         if (streq(name, "fgdebug")) { g_fg.dbg = (UINT)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): frame generation debug flags "); log_u(g_fg.dbg)); continue; }   /* 1 tear lines, 2 reset marks, 4 debug view, 16 pacing lines */
+        if (streq(name, "fgpace")) { g_pace.off = !parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): faster recovery of the frame pacing "); log_i(!g_pace.off)); continue; }
+        if (DBG && streq(name, "fghitch")) { g_pace.hitch_ms = (int)parse_num(val); g_pace.hitch = 40; g_pace.log_s = 1500; LOG(log_s("exec("); log_s(src); log_s("): 40 frames with an extra wait of ms "); log_i(g_pace.hitch_ms)); continue; }
         if (streq(name, "fgonly")) { g_fg.only = (int)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): show generated frames only "); log_i(g_fg.only)); continue; }
         if (streq(name, "fgdump")) { g_fg.dump = 1; continue; }
         if (streq(name, "invfix")) { g_cfg.invfix = (int)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): InventoryFix "); log_i(g_cfg.invfix)); continue; }   /* BUG-9: live switch for a before/after check */
