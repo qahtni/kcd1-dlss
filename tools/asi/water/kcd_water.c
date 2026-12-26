@@ -6,7 +6,8 @@
  * frame, lerp(previous step, current step, alpha) with the game's own precompiled BlurInterpolation technique:
  *   - before a step the true state is put back into the DDN, so the simulation input is the stock one;
  *   - after a step the new true state is saved (C), the old one becomes the previous state (P);
- *   - every frame DDN = lerp(P, C, alpha), alpha = time since the step / 25 ms; then the DDN mips are rebuilt.
+ *   - every frame DDN = lerp(P, C, alpha), then the DDN mips are rebuilt; alpha moves on by frame time / 25 ms, at most one
+ *     step per frame (blend.h).
  *   v1: on a step that re-centred the simulation (camera snap) the previous state is dropped for that step (counted).
  *
  * Modes (KCDGrassWater.ini at start, KCDGrassWater.cmd at any time; the .cmd file is deleted after it ran):
@@ -34,6 +35,7 @@
 #include <d3d11.h>
 #include "sig.h"
 #include "water.h"
+#include "blend.h"
 
 void *memcpy(void *d, const void *s, size_t n);   /* the plugin around it has them (no C runtime) */
 void *memset(void *d, int c, size_t n);
@@ -351,7 +353,7 @@ static struct {
     double t_frame, t_first_step, t_last_step, iv_min, iv_max, iv_sum; ULONGLONG iv_n, calls_frame; double alpha_last;
 } ST;
 static volatile LONG g_fs_logged, g_mode, g_verify, g_step_ms;   /* g_step_ms: test only, 0 = the game's 25 ms */
-static struct { void *fx, *ddn, *P, *C, *S; int broken, checked, w, h, validC, validP, dirty, mode_seen; double t_blend;
+static struct { void *fx, *ddn, *P, *C, *S; int broken, checked, w, h, validC, validP, dirty, mode_seen; double t_blend, t_pos, pos;
                 BYTE *ps_inst; void *ps_name; } W;
 static void fs(int why)
 {
@@ -617,6 +619,7 @@ static void hk_render(void *self)
     last1 = *(double *)((BYTE *)self + E.off_last);
     stepped = last1 != last0;
     step_seen(t, stepped, will, 1);
+    if (stepped || t != W.t_pos) { W.pos = blend_pos(W.pos, t - W.t_pos, stepq, stepped, t - last1); W.t_pos = t; }   /* once per frame, also on frames that show no blend */
     if (stepped) {
         void *tmp = W.P; W.P = W.C; W.C = tmp;   /* old current state becomes the previous one */
         if (W.dirty) ST.stepped_dirty++;           /* should stay 0: stepped from a blended picture */
@@ -632,9 +635,7 @@ static void hk_render(void *self)
     if (!W.validC) return;
     if (!stepped && t == W.t_blend) { ST.same_frame++; return; }
     if (!W.validP) { ST.nop_alpha1++; if (W.dirty) restore_now(); return; }
-    a = (t - last1) / stepq;
-    if (a < 0.0) a = 0.0;
-    if (a > 1.0) a = 1.0;
+    a = W.pos;
     why = FS_BLEND;
     if (!pass_to(W.C, W.P, (float)a, E.pp_ddn, &why)) { fs(why); return; }   /* DDN keeps what it had */
     E.genmips(ddn);
