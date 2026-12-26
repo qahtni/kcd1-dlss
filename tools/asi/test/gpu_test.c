@@ -190,13 +190,40 @@ static void test_blur(void)   /* depth of field: one glowing pixel does not get 
     ID3D11DeviceContext_ClearState(C); g_cfg.mode = mode; REL(g_dof.sizes); g_dof.of = NULL; REL(v); REL(sc); for (i = 0; i < 3; i++) { REL(rt[i]); REL(t[i]); }
 #undef STEP
 }
+static void test_edge(void)   /* depth of field, last step: a hair strand without depth and the empty blurred layer beside it get the scene back. After test_table: through the real hook */
+{
+    static unsigned short in[W * W * 4], o[W * W * 4], l[W / 2 * (W / 2) * 4]; static float zb[W * W]; static const float cb[16] = { 3, 1, 9, 2,  1 / 3.0f, -1, -1 / 3.0f, 1,  0.25f, 1, 1, 1,  W, W, 0.5f / W, 0.5f / W }, five[4] = { 5, 5, 5, 0.25f };
+    ID3D11Texture2D *t[5]; ID3D11ShaderResourceView *sr[5] = { 0 }; ID3D11RenderTargetView *rt = NULL, *was = NULL; ID3D11Buffer *b = NULL, *bw = NULL; ID3D11SamplerState *sm = NULL; D3D11_SAMPLER_DESC sd; D3D11_BUFFER_DESC bd; D3D11_SUBRESOURCE_DATA in0; int x, y, i, bad = 0; unsigned int n = g_dof.ne; float f;
+#define AT(X, Y, I) half(o[((Y) * W + (X)) * 4 + (I)])
+    for (y = 0; y < W; y++) for (x = 0; x < W; x++) { zb[y * W + x] = x < W / 2 ? 1.0f : 100.0f; for (i = 0; i < 4; i++) in[(y * W + x) * 4 + i] = tohalf(i == 3 ? 1 : x < W / 2 || (y == 30 && x < W / 2 + 6) ? 0.1f : 1.0f); }   /* left: hair in focus, one strand of it over the wall */
+    for (y = 0; y < W / 2; y++) for (x = 0; x < W / 2; x++) for (i = 0; i < 4; i++) l[(y * W / 2 + x) * 4 + i] = tohalf(x <= W / 4 ? (i == 3 ? 0.00001f : 0) : i == 3 ? 2 : 1.6f);   /* blurred wall 0.8, empty beside the hair */
+    t[0] = mktex(W, W, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R32_FLOAT, D3D11_USAGE_DEFAULT, zb, W * 4); t[2] = mktex(W / 2, W / 2, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_USAGE_DEFAULT, l, W / 2 * 8);
+    memset(l, 0, sizeof l); t[1] = mktex(W / 2, W / 2, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_USAGE_DEFAULT, l, W / 2 * 8); t[4] = mktex(W, W, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_USAGE_DEFAULT, in, W * 8);
+    t[3] = mktex(W, W, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_USAGE_DEFAULT, NULL, 0); ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)t[3], NULL, &rt);
+    for (i = 0; i < 5; i++) if (i != 3) ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)t[i], NULL, &sr[i]);
+    memset(&bd, 0, sizeof bd); bd.ByteWidth = 64; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; in0.pSysMem = cb; ID3D11Device_CreateBuffer(D, &bd, &in0, &b);
+    memset(&sd, 0, sizeof sd); sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.ComparisonFunc = D3D11_COMPARISON_NEVER; ID3D11Device_CreateSamplerState(D, &sd, &sm);
+#define LAST() do { ID3D11DeviceContext_ClearState(C); g_dof.w = g_dof.h = W; g_dof.after = 0; ID3D11DeviceContext_ClearRenderTargetView(C, rt, five); ID3D11DeviceContext_OMSetRenderTargets(C, 1, &rt, NULL); ID3D11DeviceContext_PSSetShaderResources(C, 0, 5, sr); \
+        ID3D11DeviceContext_PSSetConstantBuffers(C, 0, 1, &b); ID3D11DeviceContext_PSSetSamplers(C, 2, 1, &sm); g_dof.after = 24; ID3D11DeviceContext_OMSetRenderTargets(C, 0, NULL, NULL); } while (0)
+    T(g_dof.edge != NULL && g_dof.mix != NULL); LAST(); T(g_dof.ne == n + 1); T(g_dof.after == 0);   /* once: its own target change does not start it again */
+    ID3D11DeviceContext_PSGetConstantBuffers(C, 0, 1, &bw); T(bw == b); REL(bw); ID3D11DeviceContext_OMGetRenderTargets(C, 1, &was, NULL); T(was == NULL); REL(was);
+    readback((ID3D11Resource *)t[3], o, W * 8);
+    T((f = AT(W / 2 + 4, 30, 0)) > 0.099f && f < 0.2f); T((f = AT(W / 2 + 4, 20, 0)) > 4.99f); T((f = AT(W / 2, 20, 0)) > 0.99f && f < 1.01f); T(AT(W / 2, 20, 3) == 0.25f);   /* strand back, wall beside it left alone, empty layer: scene; alpha kept */
+    for (y = 0; y < W; y++) for (x = 0; x < W; x++) if ((x < W / 2 || x > W / 2 + 7) && AT(x, y, 0) != 5) bad++;
+    T(bad == 0);   /* in focus, and all of the wall away from the hair */
+    n = g_dof.ne; { ID3D11ShaderResourceView *k = sr[4]; sr[4] = NULL; LAST(); T(g_dof.ne == n && g_dof.after == 23); sr[4] = k; }   /* another step */
+    g_edge = 0; LAST(); T(g_dof.ne == n && g_dof.after == 0); g_edge = 1; g_dof.after = 0;
+    ID3D11DeviceContext_ClearState(C); REL(rt); REL(b); REL(sm); for (i = 0; i < 5; i++) { REL(sr[i]); REL(t[i]); }
+#undef LAST
+#undef AT
+}
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen(); test_hdr(); test_info(); test_blur(); test_motion(); test_samplers(); test_table();
+    test_sharpen(); test_hdr(); test_info(); test_blur(); test_motion(); test_samplers(); test_table(); test_edge();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }

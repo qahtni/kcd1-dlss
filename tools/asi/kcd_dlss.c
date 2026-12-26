@@ -60,6 +60,7 @@ static WCHAR g_dir[MAX_PATH + 8];          /* folder of the plugin (Bin\Win64), 
 static struct { int mipbias, objectmv, probe, jitter, velpatch, dlss, mode, preset, preset_val, showinfo, prereq, gifull, menurows, saveres, invfix, ripples, deckdone, fg, fgml, fgtype; float sharpness, mipoff, blur; char exec[512]; WCHAR ngxdll[64]; }
     g_cfg = { .mipbias = 1, .objectmv = 1, .probe = 1, .jitter = 1, .velpatch = 1, .dlss = 1, .mode = -1, .prereq = 1, .gifull = 1, .menurows = 1, .saveres = 1, .invfix = 1, .ripples = 1, .mipoff = -1.0f, .blur = 1.0f };
 static int g_log_open;
+static int g_edge = 1;   /* hair keeps its edge in front of a blurred background (debug console: stableedge 0 | 1) */
 static int g_vdil = -1;   /* 0.8.2: VelocityDilate (-1 auto by render height, 0 off, 1..4 pixels), see the MV pass */
 static int g_log_temp;   /* 0.8.1: the log went to %TEMP% because the plugin folder is not writable */
 static char g_line[600];
@@ -2733,6 +2734,7 @@ static void exec_commands(char *p, const char *src)
         if (streq(name, "stableblur")) { g_cfg.blur = parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): stable blur "); log_i((int)(g_cfg.blur * 100)); log_s("%")); continue; }
         if (streq(name, "sharpen")) { g_cfg.sharpness = parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): sharpening "); log_i((int)(g_cfg.sharpness * 100)); log_s("%")); continue; }
 #if DBG
+        if (streq(name, "stableedge")) { g_edge = (int)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): hair edge "); log_i(g_edge)); continue; }
         if (streq(name, "scwide")) { g_sc_wide = (int)parse_num(val); LOG(log_s("exec: mip bias rule "); log_s(g_sc_wide ? "of 1.1.0" : "of 1.2.0")); continue; }
 #endif
         if (streq(name, "vdil")) { g_vdil = (int)parse_num(val); g_dl.reset = 1; g_dl.hold = 5; LOG(log_s("exec("); log_s(src); log_s("): object velocity dilation radius "); log_i(g_vdil)); continue; }
@@ -3585,7 +3587,27 @@ static void rt_track(ID3D11DeviceContext *c, ID3D11RenderTargetView *const *rtvs
 "  float3 r = r4(p, m, 0.05, 0.05) + r4(p + int2(0, 1), m, 0.05, 0.1) + r4(p + int2(0, 2), m, 0.05, 0.1) + r4(p + int2(0, 3), m, 0.05, 0.05);\n"   /* the game's own weights */ \
 "  float2 z = b.Load(int3(q, 0)); float n = saturate(z.x); O o; o.n = float4(r * n, n); o.f = float4(r * z.y, z.y); return o;\n" \
 "}\n"
-static struct { ID3D11Device *dev; ID3D11PixelShader *ps; ID3D11Buffer *cb; ID3D11Texture2D *of; ID3D11ShaderResourceView *sizes; int failed, pend, told; unsigned int n; } g_dof;
+/* ---- Hair keeps its edge in front of a blurred background. The last step of the blur (MotionBlur.cfx CompositeDofPS) mixes the blurred layer in by the
+ * depth of each pixel, but the soft ends of hair have no depth of their own (only strands above an opacity limit write it): they count as background and
+ * are painted over with the blurred wall, other ones in every frame because the jitter moves them. And next to something in focus the half-size blurred
+ * layer is empty (colour * 0.00001 in 16 bits, divided by it again): black or wrong specks. Right after that step the scene is put back over it where
+ * (a) the blurred layer is empty, or (b) the pixel looks more like the thing in focus beside it than like the blurred background. The step's own
+ * textures and constants are still bound: t0 depth, t1 near layer, t2 far layer, t4 scene, b0 as below. */
+#define EDGE_HLSL \
+"Texture2D<float> z : register(t0); Texture2D<float4> n : register(t1); Texture2D<float4> f : register(t2); Texture2D<float4> s : register(t4);\n" \
+"SamplerState l : register(s2); cbuffer P : register(b0) { float4 f1, f0, nf, ss; };\n" \
+"static const int2 T[20] = { int2(1,0), int2(-1,0), int2(0,1), int2(0,-1), int2(2,1), int2(-2,-1), int2(-1,2), int2(1,-2), int2(3,-1), int2(-3,1), int2(1,3), int2(-1,-3),\n" \
+"  int2(4,2), int2(-4,-2), int2(-2,4), int2(2,-4), int2(5,-1), int2(-5,1), int2(1,5), int2(-1,-5) };\n" \
+"float far(int2 p) { float c = saturate(z.Load(int3(clamp(p, int2(0, 0), int2(ss.xy) - 1), 0)) * nf.y * f0.x + f0.y); return saturate(c * c * f1.w); }\n" \
+"float4 ps(float4 pos : SV_Position) : SV_Target {\n" \
+"  int2 p = int2(pos.xy); float a = far(p); if (a < 0.02) discard;\n" \
+"  float2 u = pos.xy / ss.xy; float4 b = f.SampleLevel(l, u, 0); float3 c = max(s.Load(int3(p, 0)).rgb, 0), m = 0; float w = 0;\n" \
+"  float k = 1 - smoothstep(0.05, 0.4, b.a / a);\n"   /* (a) */ \
+"  [loop] for (int i = 0; i < 20; i++) { int2 q = clamp(p + T[i], int2(0, 0), int2(ss.xy) - 1); float e = saturate(1 - 2 * far(q) / a); m += e * max(s.Load(int3(q, 0)).rgb, 0); w += e; }\n" \
+"  if (w > 0) { float3 g = sqrt(max(b.rgb, 0) / max(b.a, 0.0001)), d = sqrt(m / w) - g; k = max(k, smoothstep(0.08, 0.35, dot(sqrt(c) - g, d) / (dot(d, d) + 0.01 * dot(g, g) + 0.000001)) * saturate(w)); }\n"   /* (b) */ \
+"  k *= 1 - saturate(n.SampleLevel(l, u, 0).a); if (k <= 0.004) discard; return float4(c, k);\n" \
+"}\n"
+static struct { ID3D11Device *dev; ID3D11PixelShader *ps, *edge; ID3D11BlendState *mix; ID3D11Buffer *cb; ID3D11Texture2D *of; ID3D11ShaderResourceView *sizes; int failed, pend, told, after; UINT w, h; unsigned int n, ne; } g_dof;
 static ID3D11PixelShader *dof_compile(ID3D11Device *dev, const char *src, UINT len)
 {
     HMODULE dc = GetModuleHandleW(L"d3dcompiler_47.dll"); PFN_D3DCompile compile; ID3D10Blob *p = NULL, *err = NULL; ID3D11PixelShader *ps = NULL;
@@ -3614,9 +3636,15 @@ static int dof_init(ID3D11Device *dev)
 {
     static const char src[] = DOF_HLSL; D3D11_BUFFER_DESC bd;
     if (g_dof.dev == dev && (g_dof.ps || g_dof.failed)) return !g_dof.failed;
-    REL(g_dof.ps); REL(g_dof.cb); REL(g_dof.sizes); g_dof.of = NULL; g_dof.dev = dev; g_dof.failed = 1;
+    REL(g_dof.ps); REL(g_dof.edge); REL(g_dof.mix); REL(g_dof.cb); REL(g_dof.sizes); g_dof.of = NULL; g_dof.dev = dev; g_dof.failed = 1;
     memset(&bd, 0, sizeof bd); bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (sharp_init(dev) && SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_dof.cb)) && (g_dof.ps = dof_compile(dev, src, sizeof src - 1))) g_dof.failed = 0;
+    if (!g_dof.failed) {
+        static const char es[] = EDGE_HLSL; D3D11_BLEND_DESC b; memset(&b, 0, sizeof b);
+        b.RenderTarget[0].BlendEnable = TRUE; b.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA; b.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA; b.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        b.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO; b.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE; b.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; b.RenderTarget[0].RenderTargetWriteMask = 7;   /* not the alpha */
+        if (FAILED(ID3D11Device_CreateBlendState(dev, &b, &g_dof.mix))) g_dof.mix = NULL; else g_dof.edge = dof_compile(dev, es, sizeof es - 1);
+    }
     LOG(log_s(g_dof.failed ? "blur: off, the shader could not be made" : "blur: shader ready"));
     return !g_dof.failed;
 }
@@ -3635,9 +3663,45 @@ static int dof_targets(UINT n, ID3D11RenderTargetView *const *rt)   /* three hal
     return d[2].Format == DXGI_FORMAT_R16G16_FLOAT && d[0].Format == DXGI_FORMAT_R16G16B16A16_FLOAT && d[1].Format == DXGI_FORMAT_R16G16B16A16_FLOAT
            && d[0].Width == d[1].Width && d[0].Width == d[2].Width && d[0].Height == d[1].Height && d[0].Height == d[2].Height;
 }
+static void dof_state(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, UINT w, UINT h, ID3D11BlendState *b, ID3D11PixelShader *ps)
+{
+    D3D11_VIEWPORT vp; vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)w; vp.Height = (float)h; vp.MinDepth = 0; vp.MaxDepth = 1;
+    ID3D11DeviceContext_OMSetRenderTargets(c, n, rt, NULL);
+    ID3D11DeviceContext_RSSetViewports(c, 1, &vp);
+    ID3D11DeviceContext_RSSetState(c, NULL);
+    ID3D11DeviceContext_OMSetBlendState(c, b, NULL, 0xffffffffu);
+    ID3D11DeviceContext_OMSetDepthStencilState(c, NULL, 0);
+    ID3D11DeviceContext_SetPredication(c, NULL, FALSE);
+    ID3D11DeviceContext_IASetInputLayout(c, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(c, g_sh.vs, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(c, NULL, NULL, 0);
+    ID3D11DeviceContext_HSSetShader(c, NULL, NULL, 0);
+    ID3D11DeviceContext_DSSetShader(c, NULL, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(c, ps, NULL, 0);
+}
+/* the step that has just been drawn: is it the last one of the blur (depth t0, half-size layers t1 and t2, scene t4 -> scene-size picture)? Then our pass over it, with its bindings */
+static int edge_pass(ID3D11DeviceContext *c)
+{
+    ID3D11ShaderResourceView *in[5] = { 0 }; ID3D11RenderTargetView *rt = NULL; ID3D11Buffer *cb = NULL; D3D11_BUFFER_DESC bd; D3D11_TEXTURE2D_DESC d; int i, ok = 0; static CtxState st;
+    ID3D11DeviceContext_OMGetRenderTargets(c, 1, &rt, NULL);
+    if (!rt || !view_desc((ID3D11View *)rt, &d, NULL) || d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || d.Width != g_dof.w || d.Height != g_dof.h) goto out;
+    ID3D11DeviceContext_PSGetShaderResources(c, 0, 5, in); ID3D11DeviceContext_PSGetConstantBuffers(c, 0, 1, &cb);
+    if (!in[0] || !in[1] || !in[2] || !in[4] || !cb) goto out;
+    ID3D11Buffer_GetDesc(cb, &bd); if (bd.ByteWidth < 64) goto out;
+    if (!view_desc((ID3D11View *)in[0], &d, NULL) || d.Width != g_dof.w || d.Height != g_dof.h || (d.Format != DXGI_FORMAT_R32_FLOAT && d.Format != DXGI_FORMAT_R32_TYPELESS)) goto out;
+    for (i = 1; i < 3; i++) if (!view_desc((ID3D11View *)in[i], &d, NULL) || d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || d.Width != g_dof.w / 2 || d.Height != g_dof.h / 2) goto out;
+    if (!view_desc((ID3D11View *)in[4], &d, NULL) || d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || d.Width != g_dof.w || d.Height != g_dof.h) goto out;
+    ok = 1; if (!g_edge) goto out;
+    ctx_save(c, &st); dof_state(c, 1, &rt, g_dof.w, g_dof.h, g_dof.mix, g_dof.edge); ID3D11DeviceContext_Draw(c, 3, 0); ctx_restore(c, &st);
+    if (!g_dof.ne++) LOG(log_s("blur: hair keeps its edge"));
+out:
+    REL(rt); REL(cb); for (i = 0; i < 5; i++) REL(in[i]);
+    return ok;
+}
 static void dof_pass(ID3D11DeviceContext *c)   /* the step has been drawn, its bindings are still there */
 {
-    ID3D11ShaderResourceView *in[2] = { 0 }, *sr[2]; ID3D11RenderTargetView *rt[3] = { 0 }; D3D11_TEXTURE2D_DESC sd, td; ID3D11Resource *sizes = NULL; ID3D11Device *dev = NULL; D3D11_VIEWPORT vp; float k[4] = { 0 };
+    ID3D11ShaderResourceView *in[2] = { 0 }, *sr[2]; ID3D11RenderTargetView *rt[3] = { 0 }; D3D11_TEXTURE2D_DESC sd, td; ID3D11Resource *sizes = NULL; ID3D11Device *dev = NULL; float k[4] = { 0 };
     static CtxState st;   /* one thread: the immediate context (dof_watch); several KB, and the plugin is built without stack probes */
     ID3D11DeviceContext_PSGetShaderResources(c, 0, 2, in); ID3D11DeviceContext_OMGetRenderTargets(c, 3, rt, NULL);
     if (!view_desc((ID3D11View *)in[1], &sd, NULL) || !view_desc((ID3D11View *)rt[2], &td, &sizes) || sd.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || sd.Width / 2 != td.Width || sd.Height / 2 != td.Height) {
@@ -3655,24 +3719,12 @@ static void dof_pass(ID3D11DeviceContext *c)   /* the step has been drawn, its b
     if (g_dof.of != (ID3D11Texture2D *)sizes) { REL(g_dof.sizes); g_dof.of = NULL; if (FAILED(ID3D11Device_CreateShaderResourceView(dev, sizes, NULL, &g_dof.sizes))) { g_dof.sizes = NULL; goto out; } g_dof.of = (ID3D11Texture2D *)sizes; }
     ctx_save(c, &st);
     k[0] = 8.0f / g_cfg.blur;   /* 8 took out as much flicker as 4 in three captured frames and keeps more of the highlights */ k[1] = (float)sd.Width; k[2] = (float)sd.Height; ID3D11DeviceContext_UpdateSubresource(c, (ID3D11Resource *)g_dof.cb, 0, NULL, k, 0, 0);
-    vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)td.Width; vp.Height = (float)td.Height; vp.MinDepth = 0; vp.MaxDepth = 1;
-    ID3D11DeviceContext_OMSetRenderTargets(c, 2, rt, NULL);
-    ID3D11DeviceContext_RSSetViewports(c, 1, &vp);
-    ID3D11DeviceContext_RSSetState(c, NULL);
-    ID3D11DeviceContext_OMSetBlendState(c, NULL, NULL, 0xffffffffu);
-    ID3D11DeviceContext_OMSetDepthStencilState(c, NULL, 0);
-    ID3D11DeviceContext_SetPredication(c, NULL, FALSE);
-    ID3D11DeviceContext_IASetInputLayout(c, NULL);
-    ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11DeviceContext_VSSetShader(c, g_sh.vs, NULL, 0);
-    ID3D11DeviceContext_GSSetShader(c, NULL, NULL, 0);
-    ID3D11DeviceContext_HSSetShader(c, NULL, NULL, 0);
-    ID3D11DeviceContext_DSSetShader(c, NULL, NULL, 0);
-    ID3D11DeviceContext_PSSetShader(c, g_dof.ps, NULL, 0);
+    dof_state(c, 2, rt, td.Width, td.Height, NULL, g_dof.ps);
     ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 1, &g_dof.cb);
     sr[0] = in[1]; sr[1] = g_dof.sizes; ID3D11DeviceContext_PSSetShaderResources(c, 0, 2, sr);
     ID3D11DeviceContext_Draw(c, 3, 0);
     ctx_restore(c, &st);
+    g_dof.w = sd.Width; g_dof.h = sd.Height; g_dof.after = g_dof.edge ? 24 : 0;   /* the last step follows within a few changes of the target */
     if (!g_dof.n++) LOG(log_s("blur: depth of field without fireflies, scene "); log_u(sd.Width); log_s("x"); log_u(sd.Height));
 out:
     REL(dev); REL(sizes); REL(in[0]); REL(in[1]); REL(rt[0]); REL(rt[1]); REL(rt[2]);
@@ -3681,6 +3733,7 @@ static void dof_watch(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *co
 {
     if (g_sc_raw) return;                                   /* our own ctx_restore */
     if (g_dof.pend) { g_dof.pend = 0; dof_pass(c); }
+    else if (g_dof.after && g_dof.dev && ID3D11DeviceContext_GetType(c) == D3D11_DEVICE_CONTEXT_IMMEDIATE) { int left = g_dof.after - 1; g_dof.after = 0; if (!edge_pass(c)) g_dof.after = left; }   /* 0 first: the pass sets a target itself and comes by here */
     g_dof.pend = n >= 3 && g_cfg.blur > 0 && g_cfg.mode != MODE_NATIVE && dof_targets(n, rt) && ID3D11DeviceContext_GetType(c) == D3D11_DEVICE_CONTEXT_IMMEDIATE;   /* Off: the game as it is */
 }
 /* BUG-9: find the game's depth fill after the stretch by its state, run dm_fix once it has been drawn */
