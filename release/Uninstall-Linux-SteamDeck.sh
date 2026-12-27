@@ -6,7 +6,7 @@
 #   1. Checks the game is closed.
 #   2. Deletes Bin/Win64/KCDDLSS.asi, KCDDLSS.ini, KCDDLSS.log and the nvngx_dlss.dll this mod installed,
 #      the frame generation files it installed and KCDDLSS-Licenses;
-#      renames KCDGrassFix.asi.off back to KCDGrassFix.asi (standalone 30 FPS Grass Fix).
+#      renames KCDGrassFix.asi.off and KCDWater.asi.off back to .asi (30 FPS Grass & Water Fix).
 #   3. Deletes Bin/Win64/version.dll if it is the loader this mod installed and no other .asi
 #      plugin is left there (another plugin would still need it).
 #   4. If the loader was deleted: removes the line "version"="native,builtin" from the game's
@@ -129,6 +129,7 @@ for MODS in "$GAME/Mods" "$GAME/mods"; do
   [ -f "$MODS/mod_order.txt" ] && grep -qix 'KCDDLSS' "$MODS/mod_order.txt" && { grep -vix 'KCDDLSS' "$MODS/mod_order.txt" > "$MODS/mod_order.kcddlss-tmp"; mv -f "$MODS/mod_order.kcddlss-tmp" "$MODS/mod_order.txt"; }
 done
 if [ -e "$B/KCDGrassFix.asi.off" ] && [ ! -e "$B/KCDGrassFix.asi" ]; then mv -f "$B/KCDGrassFix.asi.off" "$B/KCDGrassFix.asi" && echo "Grass: standalone 30 FPS Grass Fix restored (KCDGrassFix.asi)."; fi
+if [ -e "$B/KCDWater.asi.off" ] && [ ! -e "$B/KCDWater.asi" ]; then mv -f "$B/KCDWater.asi.off" "$B/KCDWater.asi" && echo "Water: separate water plugin restored (KCDWater.asi)."; fi
 LOADER_GONE=0
 if [ ! -e "$B/version.dll" ]; then
   echo "Loader: no version.dll there."; LOADER_GONE=1

@@ -18,6 +18,7 @@ static int cv_get(Cv *c) { return c->v; }
 static void cv_seti(Cv *c, int v) { c->v = v; c->writes++; }
 static void cv_setf(Cv *c, float v) { cv_seti(c, (int)v); }
 static void cv_sets(Cv *c, const char *v) { cv_seti(c, str_to_int(v)); }
+static float cv_getf(Cv *c) { return (float)c->v; }
 static int cv_type(Cv *c) { (void)c; return 1; }
 static Cv *cv_new(const char *n, int v) { Cv *c = &cv[n_cv++]; int i; for (i = 0; n[i] && i < 39; i++) c->name[i] = n[i]; c->name[i] = 0; c->vt = cv_vt; c->v = v; c->writes = 0; return c; }
 static Cv *cv_at(const char *n) { int i; for (i = 0; i < n_cv; i++) if (streq(cv[i].name, n)) return &cv[i]; return NULL; }
@@ -182,6 +183,41 @@ static void t_cuts(void)
     memset(g_prev_view, 0, 64); memset(g_prev_proj, 0, 64);
 }
 
+/* asked before the upscale, the camera test gives the answer that the upscale will give, and changes nothing */
+static void t_ahead(void)
+{
+    BYTE *ov = WH(A_POST_VIEW), *op = WH(A_POST_PROJ); int k, oh = g_have_prev; static const float at[] = { 100, 100, 100.02f, 100.04f, 102, 102, 102, 102.02f, 100, 100 }; double a[16], b[16];
+    WH(A_POST_VIEW) = (BYTE *)t_view; WH(A_POST_PROJ) = (BYTE *)t_projm; for (k = 0; k < 16; k++) t_view[k] = k % 5 == 0;
+    memset(t_projm, 0, 64); t_projm[0] = 1; t_projm[5] = 1.7f; t_projm[14] = -1; g_have_prev = 0; t_view[12] = -100;
+    EQ(cam_ahead(t_view, t_projm), 0); get_view_proj(NULL, a, b);                               /* no frame before */
+    for (k = 0; k < 10; k++) { int said; t_view[12] = -at[k]; said = cam_ahead(t_view, t_projm); EQ(cam_ahead(t_view, t_projm), said); EQ(said, k == 4 || k == 8 ? 2 : 1); g_dl.reset = 0; EQ(get_view_proj(NULL, a, b), said == 1); EQ(g_dl.reset, said == 2); }
+    t_projm[5] = 0; EQ(cam_ahead(t_view, t_projm), 0);
+    WH(A_POST_VIEW) = ov; WH(A_POST_PROJ) = op; g_have_prev = oh; g_dl.reset = 0; cam_lost(); memset(g_prev_view, 0, 64); memset(g_prev_proj, 0, 64);
+}
+
+/* GIFullRes next to KCDVoxelGI.asi, which has its own values for the same four cvars while e_svoTI_IntegrationMode is above 0 */
+static void gi_put(int lsm, int rsb, int len, int wid) { cv_at("e_svoTI_LowSpecMode")->v = lsm; cv_at("e_svoTI_ResScaleBase")->v = rsb; cv_at("e_svoTI_ConeMaxLength")->v = len; cv_at("e_svoTI_DiffuseConeWidth")->v = wid; }
+static int gi_is(int lsm, int rsb, int len, int wid) { return val("e_svoTI_LowSpecMode") == lsm && val("e_svoTI_ResScaleBase") == rsb && val("e_svoTI_ConeMaxLength") == len && val("e_svoTI_DiffuseConeWidth") == wid; }
+static void t_voxelgi(void)
+{
+    WCHAR me[MAX_PATH]; HMODULE m; Cv *mode; void *old = cv_vt[4];
+    cv_vt[4] = cv_getf; n_cv = 0; mode = cv_new("e_svoTI_IntegrationMode", 0); cv_new("e_svoTI_LowSpecMode", 4); cv_new("e_svoTI_ResScaleBase", 2); cv_new("e_svoTI_ConeMaxLength", 12); cv_new("e_svoTI_DiffuseConeWidth", 24);
+    g_cv_gi = NULL; g_gi_slm = g_gi_srb = g_gi_cone[0] = g_gi_cone[1] = -1;
+    gi_set(1, "test"); T(gi_is(3, 0, 16, 32)); EQ(g_gi_slm, 4); EQ(g_gi_srb, 2); EQ(g_gi_cone[0], 12000); EQ(g_gi_cone[1], 24000);
+    mode->v = 2; gi_put(2, 0, 25, 12); gi_apply("test"); T(gi_is(3, 0, 16, 32));                                    /* mode 2 without that plugin: as always */
+    gi_put(4, 2, 12, 24); gi_apply("test"); T(gi_is(3, 0, 16, 32));                                                 /* the game's own again */
+    GetModuleFileNameW(NULL, me, MAX_PATH); T(CopyFileW(me, L"KCDVoxelGI.asi", FALSE)); m = LoadLibraryExW(L"KCDVoxelGI.asi", NULL, DONT_RESOLVE_DLL_REFERENCES); T(m != NULL);
+    mode->v = 0; gi_put(4, 2, 12, 24); gi_apply("test"); T(gi_is(3, 0, 16, 32));                                    /* loaded but off: as always */
+    gi_put(2, 0, 25, 12); mode->v = 2; T(gi_check() && gi_cone_ok()); gi_apply("test"); T(gi_is(2, 0, 25, 12));     /* on: its values stay ... */
+    EQ(g_gi_slm, 4); EQ(g_gi_srb, 2); EQ(g_gi_cone[0], 12000); EQ(g_gi_cone[1], 24000);                             /* ... and are not taken for the game's */
+    mode->v = 1; gi_apply("test"); T(gi_is(2, 0, 25, 12));
+    gi_put(3, 0, 16, 32); mode->v = 0; T(gi_check() && gi_cone_ok()); gi_put(4, 2, 12, 24); T(!gi_check()); gi_apply("test"); T(gi_is(3, 0, 16, 32));   /* off: ours are back, and are kept again */
+    gi_put(2, 0, 25, 12); mode->v = 2; gi_set(0, "test"); gi_poll(); T(gi_is(2, 0, 25, 12));                        /* GIFullRes off while it runs: owed */
+    gi_put(3, 0, 16, 32); mode->v = 0; gi_poll(); T(gi_is(4, 2, 12, 24));                                           /* it puts ours back: the game's own follow */
+    gi_put(5, 1, 9, 9); gi_poll(); T(gi_is(5, 1, 9, 9));                                                            /* once */
+    mode->v = 2; gi_set(0, "test"); gi_set(1, "test"); mode->v = 0; gi_poll(); T(gi_is(5, 1, 9, 9)); gi_apply("test"); T(gi_is(3, 0, 16, 32));   /* off and on again meanwhile: nothing owed */
+    if (m) FreeLibrary(m); DeleteFileW(L"KCDVoxelGI.asi"); gi_set(0, "test"); cv_vt[4] = old;
+}
 void game_entry(void)
 {
     static BYTE renderer[0x10000]; int i;
@@ -190,7 +226,7 @@ void game_entry(void)
     cv_vt[2] = cv_get; cv_vt[7] = cv_seti; cv_vt[8] = cv_setf; cv_vt[9] = cv_sets; cv_vt[10] = cv_sets; cv_vt[14] = cv_type; con_vt[CON_SLOT_REGISTERINT] = con_reg; con_vt[23] = con_get; con_vt[35] = con_exec;
     g_wh_base = renderer; WH(A_CONSOLE) = (BYTE *)&con_ptr; WH(A_RENDERER) = renderer; WH(A_FN_ATTR_SETI) = (BYTE *)pr_set; WH(A_FN_ATTR_GETI) = (BYTE *)pr_get;
     g_orig_setload = game_load; g_orig_setsave = game_save; g_cfg.prereq = 1; g_cfg.dlss = 1; g_cfg.gifull = 0; g_cfg.menurows = 1;
-    test_sizes(); test_window(); test_menu(); test_page(); t_cuts(); t_nvapi();
+    test_sizes(); test_window(); test_menu(); test_page(); t_cuts(); t_ahead(); t_nvapi(); t_voxelgi();
     t_out(t_fail ? "FAIL  game test: " : "ok    game test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }

@@ -170,6 +170,16 @@ MacBook Air M5 (macOS 27.2, CrossOver 26.3).
 
 CHANGES
 @VERSION@
+- Fixed: with Frame Generation on, blood and other effects over the whole screen
+  ran at the game's own frame rate, with speckles inside the blood drops.
+- Fixed: grass and bushes in the blurred background sparkled when a conversation
+  started.
+- Fixed: the motion blur fix of 2.0.4 did not work in conversations.
+- Fixed: the installer sets the old water plugin of the 30 FPS Grass & Water Fix
+  (KCDWater.asi) aside now. It kept the built-in water fix off.
+- Fixed (Windows): with letters outside English in the path of the game, the
+  uninstaller could empty the load order of other mods (Mods\mod_order.txt).
+2.0.4
 - Fixed: with Motion Blur on, everything that moved had jagged edges behind the
   blur, in every mode (KCDDLSS.ini: CleanMotionBlur = 0 turns this off).
 - Fixed: with Frame Generation on, strips above and below the picture could flash

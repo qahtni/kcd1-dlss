@@ -17,7 +17,8 @@
 @OPTI@#      OptiScaler.dll already there is left alone.
 #      Frame generation (install/FrameGeneration): its files go to Bin/Win64 too, their licences to
 #      Bin/Win64/KCDDLSS-Licenses. It stays off until you switch it on in the game's menu.
-#      A standalone KCDGrassFix.asi (30 FPS Grass Fix) is renamed to .off: this mod contains it.
+#      A standalone KCDGrassFix.asi (30 FPS Grass Fix) and the KCDWater.asi of the Grass & Water Fix
+#      1.1.0 are renamed to .off: this mod contains both.
 #   3. Steam/Proton: adds the line "version"="native,builtin" to the game's Proton prefix
 #      (DLL overrides in user.reg, backup kept), so Proton loads version.dll from the game folder.
 #   4. Steam: puts WINEDLLOVERRIDES="version=n,b" in front of the game's launch options (the same
@@ -196,6 +197,7 @@ echo "Frame generation: its files are in $BN. It is off until you switch it on i
 @OPTI@  echo "Settings: KCDDLSS.ini set to NgxDll = OptiScaler.dll (the mod uses OptiScaler)."
 @OPTI@else rm -f "$B/KCDDLSS.ini.kcddlss-tmp"; echo "Settings: could not edit KCDDLSS.ini. Set the line NgxDll = OptiScaler.dll in $BN/KCDDLSS.ini yourself."; fi
 if [ -e "$B/KCDGrassFix.asi" ]; then mv -f "$B/KCDGrassFix.asi" "$B/KCDGrassFix.asi.off" && echo "Grass: standalone 30 FPS Grass Fix set aside as KCDGrassFix.asi.off (this mod contains it)."; fi
+if [ -e "$B/KCDWater.asi" ]; then mv -f "$B/KCDWater.asi" "$B/KCDWater.asi.off" && echo "Water: separate water plugin set aside as KCDWater.asi.off (this mod contains it)."; fi
 # Options-menu rows: since 0.8.0 the plugin adds them to the page in memory. The Mods/KCDDLSS pak of BETA 1/2 must go (it would double the rows).
 for MODS in "$GAME/Mods" "$GAME/mods"; do
   [ -d "$MODS/KCDDLSS" ] && rm -rf "$MODS/KCDDLSS" && echo "Menu: old Mods/KCDDLSS pak of BETA 1/2 removed (the rows now come from the plugin itself)."

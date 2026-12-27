@@ -190,6 +190,42 @@ static void test_blur(void)   /* depth of field: one glowing pixel does not get 
     ID3D11DeviceContext_ClearState(C); g_cfg.mode = mode; REL(g_dof.sizes); g_dof.of = NULL; REL(v); REL(sc); for (i = 0; i < 3; i++) { REL(rt[i]); REL(t[i]); }
 #undef STEP
 }
+/* the background's average over the frames: noise goes, moved things leave no trail, a cut and a gap start again, a turning camera finds the old place. Before test_table, like test_blur */
+static void test_avg(void)
+{
+    enum { S = W / 2 }; static unsigned short in[S * S * 4], o[S * S * 4]; static float zb[W * W]; static float cam[32]; static const float keep[4] = { 7, 7, 7, 7 }; void *va = g_addr[A_POST_VIEW], *pa = g_addr[A_POST_PROJ]; unsigned int fr0 = g_dl.frames; int x, y, i, f, bad, mode = g_cfg.mode; float v, lo, hi;
+    ID3D11Texture2D *t, *z; ID3D11RenderTargetView *rt = NULL; ID3D11ShaderResourceView *zv = NULL; const float n = 0.25f, fr = 1000; float *V, *P; double a[16], b[16]; float M[16];
+    for (i = 0; i < W * W; i++) zb[i] = 20.0f / fr;                                 /* a wall 20 m away */
+    t = mktex(S, S, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_USAGE_DEFAULT, NULL, 0); z = mktex(W, W, D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R32_FLOAT, D3D11_USAGE_DEFAULT, zb, W * 4);
+    ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)t, NULL, &rt); ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)z, NULL, &zv);
+    g_cfg.mode = 0; T(dof_init(D)); T(g_dof.avg != NULL); avg_free();
+    V = cam; P = cam + 16; g_addr[A_POST_VIEW] = (void *)V; g_addr[A_POST_PROJ] = (void *)P;
+    memset(cam, 0, sizeof cam); V[0] = V[5] = V[10] = V[15] = 1; P[0] = P[5] = 1; P[10] = n / (fr - n); P[11] = -1; P[14] = n * fr / (fr - n);   /* near = 1, far = 0 */
+    memcpy(g_prev_view, V, 64); memcpy(g_prev_proj, P, 64); memset(g_prev_cam, 0, sizeof g_prev_cam); g_have_prev = 1; g_cam_t.QuadPart = 0;
+#define FILL(e) do { for (y = 0; y < S; y++) for (x = 0; x < S; x++) for (i = 0; i < 4; i++) in[(y * S + x) * 4 + i] = tohalf(e); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)t, 0, NULL, in, S * 8, 0); } while (0)
+#define AVG() do { g_dl.frames++; ID3D11DeviceContext_ClearState(C); avg_pass(D, C, rt, zv, S, S); } while (0)
+#define AT(px, py) half(o[((py) * S + (px)) * 4])
+    FILL(1.0f); AVG(); readback((ID3D11Resource *)t, o, S * 8); T(AT(3, 3) == 1 && g_dof.hn == 1);   /* the first frame: as it is */
+    for (f = 1; f < 40; f++) { FILL(((x * 7 + y * 5 + f * 3) & 3) == 0 ? 4.0f : 0.0f); AVG(); }      /* one of four pixels is lit, another one in every frame */
+    readback((ID3D11Resource *)t, o, S * 8); for (lo = 9, hi = 0, y = 2; y < S - 2; y++) for (x = 2; x < S - 2; x++) { v = AT(x, y); if (v < lo) lo = v; if (v > hi) hi = v; }
+    T(lo > 0.6f && hi < 1.6f); t_out("note  gpu: background of 0 and 4 with the mean 1: "); t_num((int)(lo * 100)); t_out(" to "); t_num((int)(hi * 100)); t_out(" %\n");
+    FILL(9.0f); AVG(); readback((ID3D11Resource *)t, o, S * 8); T(AT(9, 9) == 9);                    /* something else is there now: no trail */
+    FILL(x < S / 2 ? 1.0f : 3.0f); g_dl.frames++; AVG(); T(g_dof.hn == 1); readback((ID3D11Resource *)t, o, S * 8); T(AT(3, 3) == 1);   /* a frame without the blur: from the start */
+    FILL((x & 1) ? 2.0f : 0.0f); V[12] = 50; AVG(); T(g_dof.hn == 1); readback((ID3D11Resource *)t, o, S * 8); T(AT(3, 3) == 2 && AT(4, 3) == 0); V[12] = 0;   /* a cut */
+    g_avg = 0; AVG(); T(g_dof.hn == 0); g_avg = 1;                                /* off */
+    /* the camera turns by exactly two pixels: the ramp of the frame before is found two pixels further, not where it was. The new frame shows it with the pattern reversed in time */
+    FILL((float)x); AVG(); { float q = 4.0f / S, c2 = 1 / (1 + 0.5f * q * q), s2 = q * c2; V[0] = c2; V[2] = -s2; V[8] = s2; V[10] = c2; }
+    m4d_from(a, V, P); m4d_from(b, g_prev_view, g_prev_proj); build_reprojection(M, a, b); v = P[10] / P[11] * (1 - fr / 20.0f); T(v > 0.0122f && v < 0.0123f);   /* the depth the projection gives at 20 m */
+    { float u = 0.5f + 0.5f / S, w = 0.5f, qx = u * M[0] + w * M[4] + v * M[8] + M[12], qw = u * M[3] + w * M[7] + v * M[11] + M[15], dx = (qx / qw - u) * S; int dir = dx > 0 ? 1 : -1; T(dx * dir > 1.7f && dx * dir < 2.3f);
+      FILL((float)(x + 2 * dir < 0 ? 0 : x + 2 * dir)); AVG(); T(g_dof.hn == 2); readback((ID3D11Resource *)t, o, S * 8); for (bad = 0, x = S / 2 - 3; x < S / 2 + 3; x++) { v = AT(x, S / 2) - (float)(x + 2 * dir); if (v < -0.25f || v > 0.25f) bad++; } T(bad == 0); }
+    ID3D11DeviceContext_ClearRenderTargetView(C, rt, keep); { ID3D11ShaderResourceView *none = NULL; T(none == NULL); g_dl.frames++; avg_pass(D, C, rt, NULL, S, S); T(g_dof.hn == 0); }   /* no depth: untouched */
+    readback((ID3D11Resource *)t, o, S * 8); T(AT(3, 3) == 7);
+    ID3D11DeviceContext_ClearState(C); avg_free(); T(!g_dof.t[0] && !g_dof.v[1]); g_addr[A_POST_VIEW] = va; g_addr[A_POST_PROJ] = pa; g_dl.frames = fr0; g_have_prev = 0; g_cfg.mode = mode; REL(rt); REL(zv);
+    IUnknown_AddRef((IUnknown *)t); T(IUnknown_Release((IUnknown *)t) == 1); REL(t); IUnknown_AddRef((IUnknown *)z); T(IUnknown_Release((IUnknown *)z) == 1); REL(z);
+#undef FILL
+#undef AVG
+#undef AT
+}
 static void test_edge(void)   /* depth of field, last step: a hair strand without depth and the empty blurred layer beside it get the scene back. After test_table: through the real hook */
 {
     static unsigned short in[W * W * 4], o[W * W * 4], l[W / 2 * (W / 2) * 4]; static float zb[W * W]; static const float cb[16] = { 3, 1, 9, 2,  1 / 3.0f, -1, -1 / 3.0f, 1,  0.25f, 1, 1, 1,  W, W, 0.5f / W, 0.5f / W }, five[4] = { 5, 5, 5, 0.25f };
@@ -226,11 +262,11 @@ static void m_set(float vx, float vy) { int i; float n = vx * vx + vy * vy, q = 
     for (i = 0; i < MW * MH; i++) { m_vel[i * 4] = x; m_vel[i * 4 + 1] = y; m_vel[i * 4 + 2] = z; m_vel[i * 4 + 3] = 20; } for (i = 0; i < 256; i++) { m_tile[i * 4] = x; m_tile[i * 4 + 1] = y; m_tile[i * 4 + 2] = z; } }
 static void test_mblur(void)
 {
-    enum { STRIP, TILE1, TILE2, VEL, SCENE, HALF, NT }; const UINT b = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; const DXGI_FORMAT u8 = DXGI_FORMAT_R8G8B8A8_UNORM, f16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    enum { STRIP, TILE1, TILE2, VEL, SCENE, HALF, COPY, NT }; const UINT b = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; const DXGI_FORMAT u8 = DXGI_FORMAT_R8G8B8A8_UNORM, f16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
     ID3D11Texture2D *t[NT], *up; ID3D11RenderTargetView *rt[NT], *now; ID3D11ShaderResourceView *sr[NT]; ID3D11Resource *r; int i, x, y, c, bad, mode = g_cfg.mode; const int P = MW * 2; BYTE *q;
     ID3D11DeviceContext_ClearState(C); g_cfg.mode = 3; g_cfg.mblur = 1; g_dl.jx = g_dl.jy = 0; m_set(0, 0);
     t[STRIP] = mktex(16, MH, b, u8, D3D11_USAGE_DEFAULT, NULL, 0); t[TILE1] = mktex(16, 16, b, u8, D3D11_USAGE_DEFAULT, NULL, 0); t[TILE2] = mktex(16, 16, b, u8, D3D11_USAGE_DEFAULT, m_tile, 64);
-    t[VEL] = mktex(MW, MH, b, u8, D3D11_USAGE_DEFAULT, m_vel, MW * 4); t[SCENE] = mktex(MW, MH, b, f16, D3D11_USAGE_DEFAULT, NULL, 0); t[HALF] = mktex(MW / 2, MH / 2, b, f16, D3D11_USAGE_DEFAULT, NULL, 0);
+    t[VEL] = mktex(MW, MH, b, u8, D3D11_USAGE_DEFAULT, m_vel, MW * 4); t[SCENE] = mktex(MW, MH, b, f16, D3D11_USAGE_DEFAULT, NULL, 0); t[HALF] = mktex(MW / 2, MH / 2, b, f16, D3D11_USAGE_DEFAULT, NULL, 0); t[COPY] = mktex(MW, MH, b, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_USAGE_DEFAULT, NULL, 0);
     for (i = 0; i < NT; i++) { rt[i] = NULL; sr[i] = NULL; T(SUCCEEDED(ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)t[i], NULL, &rt[i]))); T(SUCCEEDED(ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)t[i], NULL, &sr[i]))); }
     for (y = 0; y < MH * 2; y++) for (x = 0; x < P; x++) { q = &m_in[(y * P + x) * 4]; q[0] = q[1] = q[2] = (BYTE)(x < P / 2 ? 60 : 180); if (y < 60) q[0] = q[1] = q[2] = (BYTE)(y < 30 ? 60 : 180); q[3] = (BYTE)x; }
     up = mktex(P, MH * 2, b, u8, D3D11_USAGE_DEFAULT, m_in, P * 4);
@@ -261,6 +297,12 @@ static void test_mblur(void)
     T(g_mb.failed); mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); T(SEEN()); BIND(HALF); g_mb.failed = g_mb.miss = 0;   /* three wrong ones in a row: the game's step stays for good */
     mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); for (i = 0; i < 6; i++) BIND(SCENE); T(SEEN()); BIND(HALF);           /* the same target again and again is not hidden forever */
     g_cfg.mblur = 0; mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); T(SEEN()); BIND(HALF); g_cfg.mblur = 1; g_cfg.mode = MODE_NATIVE; mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); T(SEEN()); BIND(HALF);
+    g_cfg.mode = 3; g_mb.failed = g_mb.miss = 0;                                   /* with depth of field the game copies the scene first and blurs from the copy back into the scene */
+#define FRAMED(src, n) do { ID3D11DeviceContext_ClearState(C); BIND(VEL); BIND(STRIP); INP(0, VEL); BIND(TILE1); INP(0, STRIP); BIND(TILE2); INP(0, TILE1); for (i = 0; i < n; i++) { ID3D11DeviceContext_OMSetRenderTargets(C, 1, &rt[COPY], NULL); T(SEEN()); INP(0, src); } BIND(SCENE); x = SEEN(); INP(0, COPY); INP(1, VEL); INP(2, TILE2); } while (0)
+    mb_pass(D, C, (ID3D11Resource *)up, 0); FRAMED(SCENE, 1); T(!x); BIND(HALF); T(SEEN()); T(g_mb.have && g_mb.miss == 0 && g_mb.copied); T(mb_pass(D, C, (ID3D11Resource *)up, 0) == (ID3D11Resource *)g_mb.out);
+    FRAMED(VEL, 1); T(x); BIND(HALF); T(!g_mb.have && g_mb.miss == 0);              /* the copy came from somewhere else: undrawn, the target would keep an old picture */
+    mb_pass(D, C, (ID3D11Resource *)up, 0); FRAMED(SCENE, 2); T(x); BIND(HALF); T(!g_mb.have);   /* two copies: an order that is not known */
+    mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); T(!SEEN()); BIND(HALF); T(g_mb.have); mb_pass(D, C, (ID3D11Resource *)up, 0);   /* and without depth of field again */
     ID3D11DeviceContext_ClearState(C); mb_free(); T(!g_mb.out && !g_mb.in); g_cfg.mode = mode;
     for (i = 0; i < NT; i++) { REL(rt[i]); REL(sr[i]); IUnknown_AddRef((IUnknown *)t[i]); T(IUnknown_Release((IUnknown *)t[i]) == 1); REL(t[i]); }
     IUnknown_AddRef((IUnknown *)up); T(IUnknown_Release((IUnknown *)up) == 1); REL(up);
@@ -292,13 +334,64 @@ static void test_fade(void)
     IUnknown_AddRef((IUnknown *)s.t11); T(IUnknown_Release((IUnknown *)s.t11) == 1); REL(s.t11); REL(f.t11);
 }
 
+/* overlays: a picture over the whole screen after the upscaler belongs to frame generation's scene, the interface and what comes after it do not. After test_table: through the real hook */
+static int WINAPI fake_convert(ID3D11Texture2D *from, ID3D11RenderTargetView *rtv, UINT flags)   /* KCDHDR's, for one thing: after its passes the runtime has written its own functions back */
+{
+    void **vt = *(void ***)C; DWORD old, tmp; (void)rtv; (void)flags;
+    ID3D11DeviceContext_CopyResource(C, (ID3D11Resource *)g_fg.hud.t11, (ID3D11Resource *)from);
+    VirtualProtect(&vt[12], 2 * sizeof(void *), PAGE_READWRITE, &old); vt[13] = (void *)g_ctxh[ctxh_find(C)].draw; vt[12] = (void *)g_ctxh[ctxh_find(C)].drawi; VirtualProtect(&vt[12], 2 * sizeof(void *), old, &tmp);
+    return 1;
+}
+static void test_overlay(void)
+{
+    static const char vsrc[] = "float4 vs(uint i : SV_VertexID) : SV_Position { return float4(i & 1 ? 1 : -1, i & 2 ? -1 : 1, 0, 1); }", psrc[] = "float4 ps() : SV_Target { return float4(1, 0, 0, 0.5); }";
+    const UINT b = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; PFN_D3DCompile compile = (PFN_D3DCompile)(void *)GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"); ID3D10Blob *code = NULL; FgTex keep = g_fg.hud;
+    ID3D11VertexShader *vs = NULL; ID3D11PixelShader *ps; ID3D11BlendState *bs = NULL; ID3D11Buffer *vb = NULL, *ib = NULL; D3D11_BUFFER_DESC bd; D3D11_BLEND_DESC bl; D3D11_VIEWPORT vp = { 0, 0, W, W, 0, 1 }, half_ = { 0, 0, W / 2, W, 0, 1 };
+    static const unsigned short idx[6] = { 0, 1, 2, 2, 1, 3 }; D3D11_SUBRESOURCE_DATA in; ID3D11Texture2D *to, *other; ID3D11RenderTargetView *rt = NULL, *rto = NULL, *now = NULL; int k, i, x, bad; UINT st, zero = 0; ULONG refs;
+    T(compile && SUCCEEDED(compile(vsrc, sizeof vsrc - 1, NULL, NULL, NULL, "vs", "vs_5_0", 0, 0, &code, NULL))); T(SUCCEEDED(ID3D11Device_CreateVertexShader(D, ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code), NULL, &vs))); REL(code);
+    ps = dof_compile(D, psrc, sizeof psrc - 1); T(ps != NULL);
+    memset(&bd, 0, sizeof bd); bd.ByteWidth = 256; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER; T(SUCCEEDED(ID3D11Device_CreateBuffer(D, &bd, NULL, &vb)));
+    memset(&in, 0, sizeof in); in.pSysMem = idx; bd.ByteWidth = sizeof idx; bd.BindFlags = D3D11_BIND_INDEX_BUFFER; T(SUCCEEDED(ID3D11Device_CreateBuffer(D, &bd, &in, &ib)));
+    memset(&bl, 0, sizeof bl); bl.RenderTarget[0].BlendEnable = TRUE; bl.RenderTarget[0].SrcBlend = bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_SRC_ALPHA; bl.RenderTarget[0].DestBlend = bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA; bl.RenderTarget[0].BlendOp = bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; bl.RenderTarget[0].RenderTargetWriteMask = 7;
+    T(SUCCEEDED(ID3D11Device_CreateBlendState(D, &bl, &bs)));
+    for (i = 0; i < W * W * 4; i++) src[i] = (BYTE)(i % 4 == 3 ? 255 : 40 + i % 150);
+    to = mktex(W, W, b, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, src, W * 4); other = mktex(W, W, b, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, src, W * 4);
+    memset(&g_fg.hud, 0, sizeof g_fg.hud); g_fg.hud.t11 = mktex(W, W, b, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, src, W * 4); g_fg.hud.w = g_fg.hud.h = W;
+    ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)to, NULL, &rt); ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)other, NULL, &rto);
+    IUnknown_AddRef((IUnknown *)to); refs = IUnknown_Release((IUnknown *)to);
+    for (k = 0; k < 10; k++) {   /* 0 overlay, 1 overlay as six indices, 2 overlay and then interface, 3 interface first, 4 only interface, 5 a quad over half the screen, 6 on another target, 7 no frame generation this frame, 8 two overlays, 9 two overlays with KCDHDR */
+        ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)to, 0, NULL, src, W * 4, 0); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)g_fg.hud.t11, 0, NULL, src, W * 4, 0);
+        ID3D11DeviceContext_ClearState(C); g_fg.have = k != 7; g_fg.ten = k == 9; if (k == 9) g_hd.Convert = (PFN_KCDHDR_Convert)fake_convert; ov_arm(C, (ID3D11Resource *)to); T((g_ov.c == C) == (k != 7));
+        ID3D11DeviceContext_VSSetShader(C, vs, NULL, 0); ID3D11DeviceContext_PSSetShader(C, ps, NULL, 0); ID3D11DeviceContext_OMSetBlendState(C, bs, NULL, 0xffffffffu); ID3D11DeviceContext_IASetIndexBuffer(C, ib, DXGI_FORMAT_R16_UINT, 0);
+        ID3D11DeviceContext_OMSetRenderTargets(C, 1, k == 6 ? &rto : &rt, NULL); ID3D11DeviceContext_RSSetViewports(C, 1, k == 5 ? &half_ : &vp);
+#define QUAD(STRIDE) do { st = STRIDE; ID3D11DeviceContext_IASetVertexBuffers(C, 0, 1, &vb, &st, &zero); if (k == 1) { ID3D11DeviceContext_IASetPrimitiveTopology(C, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ID3D11DeviceContext_DrawIndexed(C, 6, 0, 0); } \
+                          else { ID3D11DeviceContext_IASetPrimitiveTopology(C, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); ID3D11DeviceContext_Draw(C, 4, 0); } } while (0)
+        if (k == 3) { ID3D11DeviceContext_RSSetViewports(C, 1, &half_); QUAD(8); ID3D11DeviceContext_RSSetViewports(C, 1, &vp); }
+        QUAD(k == 4 ? 8 : 24);
+        if (k >= 8) QUAD(24);
+        if (k == 2) { ID3D11DeviceContext_RSSetViewports(C, 1, &half_); QUAD(8); }
+        ID3D11DeviceContext_OMGetRenderTargets(C, 1, &now, NULL); T(now == (k == 6 ? rto : rt)); REL(now);
+        T(g_ov.taken == (k < 3 ? 1 : k >= 8 ? 2 : 0)); T((g_ov.c == C) == (k < 2 || k == 6 || k >= 8)); ov_end(); T(!g_ov.c && !g_ov.watch);
+        readback((ID3D11Resource *)to, dst, W * 4); readback((ID3D11Resource *)g_fg.hud.t11, dst2, W * 4);
+        for (bad = 0, i = 0; i < W * W; i++) for (x = 0; x < 3; x++) {
+            int o = src[i * 4 + x], once = (o + (x ? 0 : 255)) / 2, twice = (once + (x ? 0 : 255)) / 2, d2 = dst2[i * 4 + x] - (k < 3 ? once : k >= 8 ? twice : o), left = i % W < W / 2, d1;
+            int want = k == 6 ? o : k == 5 ? (left ? once : o) : k >= 8 || ((k == 2 || k == 3) && left) ? twice : once; d1 = dst[i * 4 + x] - want;
+            if (d1 < -1 || d1 > 1 || d2 < -1 || d2 > 1) bad++; }
+        T(bad == 0); if (bad) { t_out("note  gpu: overlay case "); t_num(k); t_out(" wrong values "); t_num(bad); t_out("\n"); }
+    }
+#undef QUAD
+    g_fg.ten = 0; g_hd.Convert = NULL; g_fg.have = 1; g_ov.off = 1; ov_arm(C, (ID3D11Resource *)to); T(!g_ov.c); g_ov.off = 0; g_fg.have = 0; ov_end();
+    ID3D11DeviceContext_ClearState(C); IUnknown_AddRef((IUnknown *)to); T(IUnknown_Release((IUnknown *)to) == refs);   /* nothing holds the game's picture */ REL(g_fg.hud.t11); g_fg.hud = keep;
+    REL(vs); REL(ps); REL(bs); REL(vb); REL(ib); REL(rt); REL(rto); REL(to); REL(other);
+}
+
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen(); test_hdr(); test_info(); test_blur(); test_motion(); test_samplers(); test_table(); test_edge(); test_mblur(); test_fade();
+    test_sharpen(); test_hdr(); test_info(); test_blur(); test_avg(); test_motion(); test_samplers(); test_table(); test_edge(); test_mblur(); test_fade(); test_overlay();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }

@@ -8,7 +8,7 @@ rem What it does:
 rem   1. Deletes Bin\Win64\KCDDLSS.asi, KCDDLSS.ini, KCDDLSS.log, KCDDLSS_*.ppm, KCDDLSS-Licenses and the
 rem      DLSS, frame generation and OptiScaler files that a version of this mod installed (recognised
 rem      by their size; your own versions of them stay).
-rem   2. Renames KCDGrassFix.asi.off back to KCDGrassFix.asi (the standalone 30 FPS Grass Fix).
+rem   2. Renames KCDGrassFix.asi.off and KCDWater.asi.off back to .asi (the 30 FPS Grass and Water Fix).
 rem   3. Deletes Bin\Win64\version.dll if it is the loader this mod installed and no other .asi
 rem      plugin is left in Bin\Win64 (another plugin would still need it).
 rem   4. Deletes KCDDLSS-Uninstall.bat, KCDDLSS-Report.bat and KCDDLSS-README.txt from the game folder.
@@ -43,8 +43,10 @@ echo OptiScaler: its files removed from %BN%.
 echo Libraries: DLSS and frame generation files of this mod removed from %BN%.
 for %%F in (nvngx_dlss.dll nvngx_dlssg.dll OptiScaler.dll sl.interposer.dll sl.common.dll sl.dlss_g.dll sl.reflex.dll sl.pcl.dll amd_fidelityfx_framegeneration_dx12.dll) do if exist "%B%\%%F" echo   %%F is not a file this mod installs. Left alone.
 if exist "%GAME%\Mods\KCDDLSS" rmdir /s /q "%GAME%\Mods\KCDDLSS" && echo Menu: Mods\KCDDLSS removed.
-if exist "%GAME%\Mods\mod_order.txt" (findstr /v /i /x "KCDDLSS" "%GAME%\Mods\mod_order.txt" > "%GAME%\Mods\mod_order.kcddlss-tmp" & move /y "%GAME%\Mods\mod_order.kcddlss-tmp" "%GAME%\Mods\mod_order.txt" >nul)
-if exist "%B%\KCDGrassFix.asi.off" if not exist "%B%\KCDGrassFix.asi" ren "%B%\KCDGrassFix.asi.off" "KCDGrassFix.asi" && echo Grass: standalone 30 FPS Grass Fix restored (KCDGrassFix.asi).
+rem Only a list that names this mod is written again. (findstr cannot open a file when the path has letters outside English: the list then stays as it is.)
+if exist "%GAME%\Mods\mod_order.txt" (findstr /i /x "KCDDLSS" "%GAME%\Mods\mod_order.txt" >nul 2>nul && (findstr /v /i /x "KCDDLSS" "%GAME%\Mods\mod_order.txt" > "%GAME%\Mods\mod_order.kcddlss-tmp" & move /y "%GAME%\Mods\mod_order.kcddlss-tmp" "%GAME%\Mods\mod_order.txt" >nul))
+if exist "%B%\KCDGrassFix.asi.off" if not exist "%B%\KCDGrassFix.asi" ren "%B%\KCDGrassFix.asi.off" "KCDGrassFix.asi" && echo Grass: standalone 30 FPS Grass Fix restored ^(KCDGrassFix.asi^).
+if exist "%B%\KCDWater.asi.off" if not exist "%B%\KCDWater.asi" ren "%B%\KCDWater.asi.off" "KCDWater.asi" && echo Water: separate water plugin restored ^(KCDWater.asi^).
 set "CUR2="
 if exist "%B%\dinput8.dll" call :size "%B%\dinput8.dll" CUR2
 set "OTHER2="

@@ -26,7 +26,7 @@
 #define DBG 0   /* release build: diagnostics (probe, NGX chatter, post-effect tracing) compiled out, console gets the bare minimum */
 #define BUILD_TAG ""
 #endif
-#define PLUGIN_VERSION "2.0.4"
+#define PLUGIN_VERSION "2.0.5"
 #define PLUGIN_TITLE "KCD DLSS " PLUGIN_VERSION BUILD_TAG
 #define NGX_VERSION_API 0x15u
 #define NGX_ENGINE_TYPE_CUSTOM 0
@@ -61,6 +61,7 @@ static struct { int mipbias, objectmv, probe, jitter, velpatch, dlss, mode, pres
     g_cfg = { .mipbias = 1, .objectmv = 1, .probe = 1, .jitter = 1, .velpatch = 1, .dlss = 1, .mode = -1, .prereq = 1, .gifull = 1, .menurows = 1, .saveres = 1, .invfix = 1, .ripples = 1, .mipoff = -1.0f, .blur = 1.0f, .mblur = 1 };
 static int g_log_open;
 static int g_edge = 1;   /* hair keeps its edge in front of a blurred background (debug console: stableedge 0 | 1) */
+static int g_avg = 1;    /* the blurred background is averaged over the last frames (debug console: stableavg 0 | 1) */
 static int g_vdil = -1;   /* 0.8.2: VelocityDilate (-1 auto by render height, 0 off, 1..4 pixels), see the MV pass */
 static int g_log_temp;   /* 0.8.1: the log went to %TEMP% because the plugin folder is not writable */
 static char g_line[600];
@@ -1005,7 +1006,11 @@ static void game_log(const char *line, int len)
 #define R_SUPERSAMPLE 0xeab4
 #define R_CUT 0xd594         /* u8, frames left of a camera cut: the game counts it down once a frame */
 #define R_SWAPCHAIN 0x28f40   /* IDXGISwapChain *, the renderer's Present (vtable +0xa98) calls slot 8 on it */
-#define DLSS_FLAGS ((1 << 1) | (1 << 3) | (1 << 6))   /* MVLowRes | DepthInverted | AutoExposure; IsHDR off */
+static int g_autoexp = 1;                       /* debug: autoexp 0|1 */
+#if DBG
+static int g_cut_jt, g_mb_hid;                  /* jtcut N = jtest N at the next camera cut; how often the game's blur was taken over (camtrace) */
+#endif
+#define DLSS_FLAGS ((1 << 1) | (1 << 3) | (g_autoexp ? 1 << 6 : 0))   /* MVLowRes | DepthInverted | AutoExposure; IsHDR off */
 
 typedef void (*PFN_Stretch)(BYTE *renderer, BYTE draw);
 static PFN_Stretch g_orig_stretch;
@@ -1413,6 +1418,9 @@ typedef struct { float m[16]; float size[2]; float velSize[2]; float useVel; flo
  * 1.2.0: only from a neighbour at the same depth (15 cm + 1 % of the distance), or from one in front when this pixel's vector is a
  * fraction of the neighbour's: hair over a far background. Without that a still person beside a walking one, or a face beside a
  * swinging arm, got the other one's vector. */
+#if DBG
+static int g_vtr, g_vtr_n;   /* viewtrace */
+#endif
 static float g_prev_view[16], g_prev_proj[16], g_prev_cam[3]; static int g_have_prev;   /* camera of the last frame (get_view_proj) */
 static int vdil_radius(UINT rh) { int r = g_vdil; if (r < 0) r = rh > 900 ? 4 : 3; if (r > 4) r = 4; return r; }
 #if DBG
@@ -2051,12 +2059,10 @@ static float cam_time(void)
     if (g_cam_t.QuadPart && f.QuadPart) dt = (float)(t.QuadPart - g_cam_t.QuadPart) / (float)f.QuadPart;
     g_cam_t = t; return dt < 0.001f ? 0.001f : dt > 0.1f ? 0.1f : dt;
 }
-static int cam_cut(const float *V, const float *P, const float *d, float dt)   /* d = NULL: there was no camera in the last frame */
+static int cam_test(const float *V, const float *P, const float *d, float dt, float *o)   /* no side effects: also asked before the upscale (cam_ahead). o: step, unexplained step, turn, zoom */
 {
     float lo = dt, hi = dt, lim, s2, m2, turn = 0, z; int i, k, cut = 0;
     for (i = 0; i < 2; i++) { if (g_cam_dt[i] > hi) hi = g_cam_dt[i]; if (g_cam_dt[i] > 0 && g_cam_dt[i] < lo) lo = g_cam_dt[i]; }
-    g_cam_dt[1] = g_cam_dt[0]; g_cam_dt[0] = dt;
-    if (!d) { memset(g_cam_v, 0, sizeof g_cam_v); g_cam_skip = 1; return 0; }
     m2 = s2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     for (i = 0; i < 2; i++) {
         const float *v = g_cam_v[i]; float vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2], t, m = 0;
@@ -2073,15 +2079,33 @@ static int cam_cut(const float *V, const float *P, const float *d, float dt)   /
            || (s2 > 0.16f && m2 > 0.16f && turn < 0.906f)         /* 40 cm and 25 degrees at once: the reverse shot */
            || z > 1.25f || z < 0.8f;                              /* another lens on the same axis */
     else { lim = 1.0f + 20.0f * hi; cut = s2 > lim * lim || (s2 > 0.16f && turn < 0.906f) || z > 1.25f || z < 0.8f; }   /* 2.0.4: a second cut right after the first (one frame from another camera): only what no speed can explain */
+    o[0] = s2; o[1] = m2; o[2] = turn; o[3] = z; return cut;
+}
+static int cam_cut(const float *V, const float *P, const float *d, float dt)   /* d = NULL: there was no camera in the last frame */
+{
+    float o[4], s2, m2, turn, z; int k, cut = 0;
+    if (d) cut = cam_test(V, P, d, dt, o);
+    g_cam_dt[1] = g_cam_dt[0]; g_cam_dt[0] = dt;
+    if (!d) { memset(g_cam_v, 0, sizeof g_cam_v); g_cam_skip = 1; return 0; }
+    s2 = o[0]; m2 = o[1]; turn = o[2]; z = o[3];
     for (k = 0; k < 3; k++) { g_cam_v[1][k] = cut ? 0 : g_cam_v[0][k]; g_cam_v[0][k] = cut ? 0 : d[k] / dt; }
     g_cam_skip = cut;
     if (cut) { static unsigned n; if (++n <= (DBG ? 200 : 6)) LOG(log_s("mv: camera cut "); log_u(n); log_s(": step "); log_i((int)(s2 * 100)); log_s(" unexplained "); log_i((int)(m2 * 100)); log_s(" (m2 x100), turn cos x1000 "); log_i((int)(turn * 1000));
                                           log_s(", zoom x1000 "); log_i((int)(z * 1000)); log_s(", ms "); log_i((int)(dt * 1000)); log_s(", frame "); log_u(g_dl.frames)); }
 #if DBG
-    if (g_camtr > 0) { g_camtr--; LOG(log_s("cam f "); log_u(g_dl.frames); log_s(" pos cm "); for (k = 0; k < 3; k++) { log_i((int)((g_prev_cam[k] + d[k]) * 100)); log_s(" "); } log_s("fwd "); for (k = 0; k < 3; k++) { log_i((int)(V[k * 4 + 2] * 1000)); log_s(" "); }
+    if (g_camtr > 0) { g_camtr--; LOG(log_s("cam mb "); log_u((unsigned int)g_mb_hid); log_s(" miss 0")); LOG(log_s("cam f "); log_u(g_dl.frames); log_s(" pos cm "); for (k = 0; k < 3; k++) { log_i((int)((g_prev_cam[k] + d[k]) * 100)); log_s(" "); } log_s("fwd "); for (k = 0; k < 3; k++) { log_i((int)(V[k * 4 + 2] * 1000)); log_s(" "); }
         log_s("lens "); log_i((int)(P[5] * 1000)); log_s(" step cm2 "); log_i((int)(s2 * 10000)); log_s(" turn "); log_i((int)(turn * 1000)); log_s(" ms "); log_i((int)(dt * 1000)); log_s(cut ? " CUT" : "")); }
 #endif
     return cut;
+}
+/* before the upscale of a frame: its camera against the one of the frame before. 0 = not known, 1 = the same shot, 2 = a cut */
+static int cam_ahead(const float *V, const float *P)
+{
+    float cur[3], d[3], o[4], dt; LARGE_INTEGER t, f; int i;
+    if (!g_have_prev || P[0] == 0 || P[5] == 0 || P[14] == 0) return 0;
+    cam_pos(V, cur); for (i = 0; i < 3; i++) d[i] = cur[i] - g_prev_cam[i];
+    QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); dt = g_cam_t.QuadPart && f.QuadPart ? (float)(t.QuadPart - g_cam_t.QuadPart) / (float)f.QuadPart : 0.016f;
+    return cam_test(V, P, d, dt < 0.001f ? 0.001f : dt > 0.1f ? 0.1f : dt, o) ? 2 : 1;
 }
 static int get_view_proj(BYTE *self, double *viewProjCur, double *viewProjPrev)
 {
@@ -2098,10 +2122,18 @@ static int get_view_proj(BYTE *self, double *viewProjCur, double *viewProjPrev)
     dt = cam_time();
     if (g_have_prev) {
         d[0] = cur[0] - g_prev_cam[0]; d[1] = cur[1] - g_prev_cam[1]; d[2] = cur[2] - g_prev_cam[2];
-        if (!cam_cut(V, P, d, dt)) { m4d_from(viewProjCur, V, P); m4d_from(viewProjPrev, g_prev_view, g_prev_proj); ok = 1; } else g_dl.reset = 1;
+        if (!cam_cut(V, P, d, dt)) { m4d_from(viewProjCur, V, P); m4d_from(viewProjPrev, g_prev_view, g_prev_proj); ok = 1; } else {
+            g_dl.reset = 1; g_dl.hold = 0;
+#if DBG
+            if (g_cut_jt) { g_jt.want = g_cut_jt > JT_MAX ? JT_MAX : g_cut_jt; g_jt.n = 0; g_cut_jt = 0; }
+#endif
+        }
     } else { g_dl.reset = 1; cam_cut(V, P, NULL, dt); }
     memcpy(g_prev_cam, cur, sizeof cur);
     memcpy(g_prev_view, V, 64); memcpy(g_prev_proj, P, 64); g_have_prev = 1;
+#if DBG
+    g_vtr_n = 0;
+#endif
     return ok;
 }
 
@@ -2591,6 +2623,7 @@ static void dlss_frame(BYTE *self)
             ctx_restore(ctx, &st);
             if (r == NGX_OK) {
                 ID3D11DeviceContext_CopyResource(ctx, out_res, shown);
+                ov_arm(ctx, out_res);
                 g_dl.efail = 0;
                 if (g_dl.hold > 0) g_dl.hold--; else g_dl.reset = 0;   /* one frame is enough after a cut; hold: a few more after a debug switch */
                 if (g_dl.frames == 1000 || g_dl.frames == 20000) LOG(log_s("dlss: "); log_u(g_dl.frames); log_s(" frames upscaled so far, "); log_u((DWORD)g_dl.errs); log_s(" errors"));
@@ -2712,6 +2745,12 @@ static void exec_commands(char *p, const char *src)
         while (*p == ' ' || *p == ';' || *p == '\r' || *p == '\n' || *p == '\t') p++;
         if (!*p) break;
         if (*p == '#') { while (*p && *p != '\n') p++; continue; }
+#if DBG
+        if (p[0] == 'l' && p[1] == 'u' && p[2] == 'a' && p[3] == ' ') {   /* lua CODE: the rest of the line as a script line of the game's console */
+            static char lua[600]; i = 0; lua[i++] = '#'; for (p += 4; *p && *p != '\r' && *p != '\n' && i < 598; ) lua[i++] = *p++;
+            lua[i] = 0; ((PFN_ExecStr)VT(console, 35))(console, lua, 0, 1); LOG(log_s("exec("); log_s(src); log_s("): script line queued")); continue;
+        }
+#endif
         if (*p == '?') { query = 1; p++; }
         else if (*p == '!') { query = 2; p++; }
         i = 0; while (*p && *p != ' ' && *p != ';' && *p != '=' && *p != '\r' && *p != '\n' && i < 63) name[i++] = *p++; name[i] = 0;
@@ -2748,8 +2787,16 @@ static void exec_commands(char *p, const char *src)
 #if DBG
         if (streq(name, "fgfade")) { g_fade_on = (int)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): fades for frame generation "); log_i(g_fade_on)); continue; }
         if (streq(name, "camtrace")) { g_camtr = (int)parse_num(val); continue; }
+        if (streq(name, "viewtrace")) { g_vtr = (int)parse_num(val); continue; }
+        if (streq(name, "uitrace")) { g_ov.trace = (int)parse_num(val); continue; }
+        if (streq(name, "fgoverlay")) { g_ov.off = !(int)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): overlays for frame generation "); log_i(!g_ov.off)); continue; }
+        if (streq(name, "stableavg")) { g_avg = (int)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): blur average "); log_i(g_avg)); continue; }
         if (streq(name, "stableedge")) { g_edge = (int)parse_num(val); LOG(log_s("exec("); log_s(src); log_s("): hair edge "); log_i(g_edge)); continue; }
         if (streq(name, "scwide")) { g_sc_wide = (int)parse_num(val); LOG(log_s("exec: mip bias rule "); log_s(g_sc_wide ? "of 1.1.0" : "of 1.2.0")); continue; }
+#endif
+#if DBG
+        if (streq(name, "autoexp")) { g_autoexp = parse_num(val) != 0; dl_drop_feature(); LOG(log_s("exec("); log_s(src); log_s("): the upscaler measures the brightness itself "); log_i(g_autoexp)); continue; }
+        if (streq(name, "jtcut")) { g_cut_jt = (int)parse_num(val); continue; }
 #endif
         if (streq(name, "vdil")) { g_vdil = (int)parse_num(val); g_dl.reset = 1; g_dl.hold = 5; LOG(log_s("exec("); log_s(src); log_s("): object velocity dilation radius "); log_i(g_vdil)); continue; }
 #if DBG   /* development tools */
@@ -3183,6 +3230,17 @@ static BOOL CALLBACK find_wnd_cb(HWND h, LPARAM lp) { DWORD pid = 0; GetWindowTh
  * every preset, short rays kept, plus the two cone values below. A game value of LowSpecMode 0 (long rays, no preset has it) is kept: then 0 + ResScaleBase 3.
  * The game's own values are remembered (g_gi_slm/g_gi_srb) so r_DLSSGI 0 / gifull 0 can put them back. */
 static int g_gi_slm = -1, g_gi_srb = -1;
+/* 2.0.5: KCDVoxelGI.asi (the game's full voxel lighting, e_svoTI_IntegrationMode 1 or 2; the game itself runs 0) has its own values for the same
+ * four cvars. While it runs, nothing here writes or remembers them. Asked at every call: it loads after this plugin and has an on/off key; when
+ * it goes off it puts back what it found. "Off" of GIFullRes in that time is owed (g_gi_owed) and done when it stops. */
+static int g_gi_owed;
+static int gi_paused(void)
+{
+    static int last; void *cv; int p = 0;
+    if (GetModuleHandleW(L"KCDVoxelGI.asi") && (cv = cvar_find("e_svoTI_IntegrationMode")) != NULL) p = cvar_int(cv) > 0;
+    if (p != last) { last = p; LOG(log_s(p ? "gi: KCDVoxelGI runs, GIFullRes leaves its four settings alone" : "gi: KCDVoxelGI is off, GIFullRes has its settings back")); }
+    return p;
+}
 /* also part of "on" (user 2026-11-15, the values from his user.cfg): e_svoTI_ConeMaxLength 16, e_svoTI_DiffuseConeWidth 32.
  * Float cvars; the game's own values are kept x1000 (-1 = never seen, then "off" leaves that cvar alone). */
 #define GI_CONE_N 2
@@ -3193,6 +3251,7 @@ typedef float (*PFN_GiGetF)(void *cv);
 static int gi_cone_ok(void)   /* 1 = both hold the plugin's values; other values are the game's: remember them */
 {
     int i, ok = 1;
+    if (gi_paused()) return 1;
     for (i = 0; i < GI_CONE_N; i++) {
         void *cv = cvar_find(GI_CONE_NAME[i]); int m;
         if (!cv) continue;
@@ -3216,7 +3275,7 @@ static int gi_want_rsb(void) { return g_gi_slm == 0 ? 3 : 0; }
 static int gi_check(void)   /* 1 = both cvars hold the plugin's values; values that are not ours are the game's: remember them */
 {
     void *lm = cvar_find("e_svoTI_LowSpecMode"), *rb = cvar_find("e_svoTI_ResScaleBase"); int a, b, wl, wr;
-    if (!lm || !rb) return 1;
+    if (!lm || !rb || gi_paused()) return 1;
     a = cvar_int(lm); b = cvar_int(rb);
     if (g_gi_slm < 0) { g_gi_slm = a; g_gi_srb = b; }
     else { wl = gi_want_lsm(); wr = gi_want_rsb(); if (a != wl) g_gi_slm = a; if (b != wr) g_gi_srb = b; }
@@ -3243,6 +3302,7 @@ static void gi_apply(const char *src)
 static void gi_restore(const char *src)
 {
     int i;
+    if (gi_paused()) { g_gi_owed = 1; return; }
     for (i = 0; i < GI_CONE_N; i++) if (g_gi_cone[i] >= 0) gi_cone_set(i, g_gi_cone[i], src);
     if (g_gi_slm < 0 || g_gi_slm > 9 || g_gi_srb < 0 || g_gi_srb > 9 || g_gi_slm + g_gi_srb == 0) return;
     if (g_gi_srb) gi_cmd2("e_svoTI_ResScaleBase", g_gi_srb, "e_svoTI_LowSpecMode", g_gi_slm, src);
@@ -3258,13 +3318,14 @@ static void prereq_apply(const char *src)
 }
 static void gi_set(int on, const char *src)
 {
-    g_cfg.gifull = on ? 1 : 0;
+    g_cfg.gifull = on ? 1 : 0; g_gi_owed = 0;
     LOGC(log_s("gi: GIFullRes "); log_i(g_cfg.gifull); log_s(" ("); log_s(src); log_s(")"));
     if (g_cfg.gifull) gi_apply(src); else gi_restore(src);
 }
 static void gi_poll(void)   /* r_DLSSGI typed in the game console */
 {
     int v;
+    if (g_gi_owed && !gi_paused()) { g_gi_owed = 0; gi_restore("KCDVoxelGI off"); }
     if (!g_cv_gi) return;
     v = cvar_int(g_cv_gi); if (v == g_gi_last) return;
     g_gi_last = v;
@@ -3504,7 +3565,8 @@ typedef void (STDMETHODCALLTYPE *PFN_OMSetRTUAV)(ID3D11DeviceContext *, UINT, ID
 /* 0.6.6: NVIDIA's driver gives every immediate context its own (heap) vtable, so the originals are kept per vtable: hooking device #1's
  * context did nothing for the renderer's context (fresh-install test run058). */
 #define CTXH_MAX 12
-static struct { void **vt; PFN_SetSamplers ss[6]; PFN_OMSetRT omrt; PFN_OMSetRTUAV omrtuav; void (STDMETHODCALLTYPE *omds)(ID3D11DeviceContext *, ID3D11DepthStencilState *, UINT); } g_ctxh[CTXH_MAX]; static int g_ctxh_n;
+static struct { void **vt; PFN_SetSamplers ss[6]; PFN_OMSetRT omrt; PFN_OMSetRTUAV omrtuav; void (STDMETHODCALLTYPE *omds)(ID3D11DeviceContext *, ID3D11DepthStencilState *, UINT);
+                void (STDMETHODCALLTYPE *draw)(ID3D11DeviceContext *, UINT, UINT); void (STDMETHODCALLTYPE *drawi)(ID3D11DeviceContext *, UINT, UINT, INT); } g_ctxh[CTXH_MAX]; static int g_ctxh_n;
 static void **g_vt_over, **g_vt_under; static ID3D11DeviceContext *g_reach;   /* see hook_ctx */
 static int ctxh_find(ID3D11DeviceContext *c) { void **vt = *(void ***)c; int i; if (vt == g_vt_over) vt = g_vt_under; for (i = 0; i < g_ctxh_n; i++) if (g_ctxh[i].vt == vt) return i; return 0; }
 
@@ -3621,7 +3683,23 @@ static void rt_track(ID3D11DeviceContext *c, ID3D11RenderTargetView *const *rtvs
 "  if (w > 0) { float3 g = sqrt(max(b.rgb, 0) / max(b.a, 0.0001)), d = sqrt(m / w) - g; k = max(k, smoothstep(0.08, 0.35, dot(sqrt(c) - g, d) / (dot(d, d) + 0.01 * dot(g, g) + 0.000001)) * saturate(w)); }\n"   /* (b) */ \
 "  k *= 1 - saturate(n.SampleLevel(l, u, 0).a); if (k <= 0.004) discard; return float4(c, k);\n" \
 "}\n"
-static struct { ID3D11Device *dev; ID3D11PixelShader *ps, *edge; ID3D11BlendState *mix; ID3D11Buffer *cb; ID3D11Texture2D *of; ID3D11ShaderResourceView *sizes; int failed, pend, told, after; UINT w, h; unsigned int n, ne; } g_dof;
+/* ---- The blurred background does not sparkle (BUG-24). The half-size picture the blur starts from is made of other pixels in every frame (the jitter moves
+ * them), and the blur turns each of its bright pixels into a small disc: grass behind the depth of field is a field of flickering discs, and the upscaler
+ * needs up to two seconds to calm it down, most of all right after a camera cut. So the far layer is averaged over the last frames before it is blurred:
+ * the frame before is fetched from where the camera saw the same place (depth and both cameras), limited to what the pixels around it show now, so things
+ * that move leave no trail (a wider limit was no calmer in the game), and mixed with 1/n, down to a tenth. A cut or a frame without the blur starts again. */
+#define AVG_HLSL \
+"Texture2D<float4> c : register(t0); Texture2D<float4> o : register(t1); Texture2D<float> z : register(t2); SamplerState l : register(s0);\n" \
+"cbuffer C : register(b0) { float4 m0, m1, m2, m3; float a, d, w, h; };\n" \
+"float4 ps(float4 pos : SV_Position) : SV_Target {\n" \
+"  int2 q = int2(pos.xy), e = int2(w, h) - 1; float4 n = c.Load(int3(q, 0)), lo = n, hi = n;\n" \
+"  [loop] for (int i = 0; i < 9; i++) { float4 v = c.Load(int3(clamp(q + int2(i % 3 - 1, i / 3 - 1), int2(0, 0), e), 0)); lo = min(lo, v); hi = max(hi, v); }\n" \
+"  float2 b = pos.xy / float2(w, h); float g = d * (1 - 1 / max(z.Load(int3(q * 2, 0)), 0.000001));\n"   /* the game's depth is distance / far plane; d = the far end of the projection */ \
+"  float4 t = b.x * m0 + b.y * m1 + g * m2 + m3; float2 u = t.xy / t.w; float s = t.w > 0 && u.x >= 0 && u.y >= 0 && u.x <= 1 && u.y <= 1 ? a : 1;\n" \
+"  return lerp(clamp(o.SampleLevel(l, saturate(u), 0), lo, hi), n, s);\n" \
+"}\n"
+static struct { ID3D11Device *dev; ID3D11PixelShader *ps, *edge, *avg; ID3D11BlendState *mix; ID3D11Buffer *cb, *ca; ID3D11SamplerState *lin; ID3D11Texture2D *of, *t[2]; ID3D11ShaderResourceView *sizes, *v[2]; int failed, pend, told, after, hn; UINT w, h; unsigned int n, ne, na, hf; } g_dof;   /* t, v: this frame's far layer, the average */
+static void avg_free(void) { int i; for (i = 0; i < 2; i++) { REL(g_dof.v[i]); REL(g_dof.t[i]); } g_dof.hn = 0; }
 static ID3D11PixelShader *dof_compile(ID3D11Device *dev, const char *src, UINT len)
 {
     HMODULE dc = GetModuleHandleW(L"d3dcompiler_47.dll"); PFN_D3DCompile compile; ID3D10Blob *p = NULL, *err = NULL; ID3D11PixelShader *ps = NULL;
@@ -3650,7 +3728,7 @@ static int dof_init(ID3D11Device *dev)
 {
     static const char src[] = DOF_HLSL; D3D11_BUFFER_DESC bd;
     if (g_dof.dev == dev && (g_dof.ps || g_dof.failed)) return !g_dof.failed;
-    REL(g_dof.ps); REL(g_dof.edge); REL(g_dof.mix); REL(g_dof.cb); REL(g_dof.sizes); g_dof.of = NULL; g_dof.dev = dev; g_dof.failed = 1;
+    REL(g_dof.ps); REL(g_dof.edge); REL(g_dof.avg); REL(g_dof.mix); REL(g_dof.cb); REL(g_dof.ca); REL(g_dof.lin); REL(g_dof.sizes); avg_free(); g_dof.of = NULL; g_dof.dev = dev; g_dof.failed = 1;
     memset(&bd, 0, sizeof bd); bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (sharp_init(dev) && SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_dof.cb)) && (g_dof.ps = dof_compile(dev, src, sizeof src - 1))) g_dof.failed = 0;
     if (!g_dof.failed) {
@@ -3658,6 +3736,12 @@ static int dof_init(ID3D11Device *dev)
         b.RenderTarget[0].BlendEnable = TRUE; b.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA; b.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA; b.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
         b.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO; b.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE; b.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; b.RenderTarget[0].RenderTargetWriteMask = 7;   /* not the alpha */
         if (FAILED(ID3D11Device_CreateBlendState(dev, &b, &g_dof.mix))) g_dof.mix = NULL; else g_dof.edge = dof_compile(dev, es, sizeof es - 1);
+    }
+    if (!g_dof.failed) {
+        static const char as[] = AVG_HLSL; D3D11_SAMPLER_DESC sd;
+        memset(&sd, 0, sizeof sd); sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxAnisotropy = 1; sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        bd.ByteWidth = 80;
+        if (SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_dof.ca)) && SUCCEEDED(ID3D11Device_CreateSamplerState(dev, &sd, &g_dof.lin))) g_dof.avg = dof_compile(dev, as, sizeof as - 1);
     }
     LOG(log_s(g_dof.failed ? "blur: off, the shader could not be made" : "blur: shader ready"));
     return !g_dof.failed;
@@ -3713,6 +3797,32 @@ out:
     REL(rt); REL(cb); for (i = 0; i < 5; i++) REL(in[i]);
     return ok;
 }
+/* the far layer (rt, w x h) mixed with the frames before; inside the saved-state window of dof_pass. depth = the game's, twice the size */
+static void avg_pass(ID3D11Device *dev, ID3D11DeviceContext *c, ID3D11RenderTargetView *rt, ID3D11ShaderResourceView *depth, UINT w, UINT h)
+{
+    static ID3D11ShaderResourceView *const none[3]; const float *V = (const float *)WH(A_POST_VIEW), *P = (const float *)WH(A_POST_PROJ); D3D11_TEXTURE2D_DESC d; ID3D11Resource *layer = NULL; ID3D11ShaderResourceView *sr[3]; double cur[16], prev[16]; float k[20] = { 0 }; int i, cam;
+    if (!g_dof.avg || !g_avg || !view_desc((ID3D11View *)depth, &d, NULL) || d.Width / 2 != w || d.Height / 2 != h || (d.Format != DXGI_FORMAT_R32_FLOAT && d.Format != DXGI_FORMAT_R32_TYPELESS)) { g_dof.hn = 0; return; }
+    if (g_dof.t[0]) { ID3D11Texture2D_GetDesc(g_dof.t[0], &d); if (d.Width != w || d.Height != h) avg_free(); }
+    if (!g_dof.t[0]) {
+        memset(&d, 0, sizeof d); d.Width = w; d.Height = h; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        for (i = 0; i < 2; i++) if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_dof.t[i])) || FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)g_dof.t[i], NULL, &g_dof.v[i]))) { avg_free(); REL(g_dof.avg); LOG(log_s("blur: no memory for the average, off")); return; }
+    }
+    cam = cam_ahead(V, P); if (cam != 1 || g_dl.frames != g_dof.hf + 1) g_dof.hn = 0;
+    g_dof.hf = g_dl.frames; ID3D11RenderTargetView_GetResource(rt, &layer);
+    if (g_dof.hn) {
+        m4d_from(cur, V, P); m4d_from(prev, g_prev_view, g_prev_proj); build_reprojection(k, cur, prev);
+        k[16] = g_dof.hn < 9 ? 1.0f / (float)(g_dof.hn + 1) : 0.1f; k[17] = P[11] != 0 ? P[10] / P[11] : 0; k[18] = (float)w; k[19] = (float)h;
+        ID3D11DeviceContext_OMSetRenderTargets(c, 0, NULL, NULL); ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)g_dof.t[0], layer);
+        ID3D11DeviceContext_UpdateSubresource(c, (ID3D11Resource *)g_dof.ca, 0, NULL, k, 0, 0);
+        ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, none); dof_state(c, 1, &rt, w, h, NULL, g_dof.avg);
+        ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 1, &g_dof.ca); ID3D11DeviceContext_PSSetSamplers(c, 0, 1, &g_dof.lin);
+        sr[0] = g_dof.v[0]; sr[1] = g_dof.v[1]; sr[2] = depth; ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, sr);
+        ID3D11DeviceContext_Draw(c, 3, 0); ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, none);
+        if (!g_dof.na++) LOG(log_s("blur: the background is averaged over the last frames"));
+    }
+    ID3D11DeviceContext_OMSetRenderTargets(c, 0, NULL, NULL); ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)g_dof.t[1], layer); g_dof.hn++;
+    REL(layer);
+}
 static void dof_pass(ID3D11DeviceContext *c)   /* the step has been drawn, its bindings are still there */
 {
     ID3D11ShaderResourceView *in[2] = { 0 }, *sr[2]; ID3D11RenderTargetView *rt[3] = { 0 }; D3D11_TEXTURE2D_DESC sd, td; ID3D11Resource *sizes = NULL; ID3D11Device *dev = NULL; float k[4] = { 0 };
@@ -3737,6 +3847,7 @@ static void dof_pass(ID3D11DeviceContext *c)   /* the step has been drawn, its b
     ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 1, &g_dof.cb);
     sr[0] = in[1]; sr[1] = g_dof.sizes; ID3D11DeviceContext_PSSetShaderResources(c, 0, 2, sr);
     ID3D11DeviceContext_Draw(c, 3, 0);
+    avg_pass(dev, c, rt[1], in[0], td.Width, td.Height);
     ctx_restore(c, &st);
     g_dof.w = sd.Width; g_dof.h = sd.Height; g_dof.after = g_dof.edge ? 24 : 0;   /* the last step follows within a few changes of the target */
     if (!g_dof.n++) LOG(log_s("blur: depth of field without fireflies, scene "); log_u(sd.Width); log_s("x"); log_u(sd.Height));
@@ -3783,7 +3894,7 @@ static void dof_watch(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *co
 "}\n"
 static struct {
     ID3D11Device *dev; ID3D11PixelShader *ps; ID3D11Buffer *cb; ID3D11SamplerState *lin; int failed, step, run, have, binds, miss; UINT tw, th, h; unsigned int n;
-    void *last;                                             /* the texture of the step before (only compared) */
+    void *last; int copied;                                 /* the texture of the step before (only compared); copied = with depth of field the game copies the scene before the blur */
     ID3D11ShaderResourceView *vel, *tile;                   /* the game's inputs of this frame's step */
     ID3D11Texture2D *out; ID3D11RenderTargetView *rtv; ID3D11ShaderResourceView *in; ID3D11Resource *inof;
 } g_mb;
@@ -3798,6 +3909,13 @@ static int mb_init(ID3D11Device *dev)
     if (sharp_init(dev) && SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &g_mb.cb)) && SUCCEEDED(ID3D11Device_CreateSamplerState(dev, &sd, &g_mb.lin)) && (g_mb.ps = dof_compile(dev, src, sizeof src - 1))) g_mb.failed = 0;
     LOG(log_s(g_mb.failed ? "motion blur: stays before the upscaler, the shader could not be made" : "motion blur: shader ready"));
     return !g_mb.failed;
+}
+/* the texture the last draw read first (only for comparing) */
+static void *ps_src(ID3D11DeviceContext *c)
+{
+    ID3D11ShaderResourceView *v = NULL; ID3D11Resource *r = NULL; void *p;
+    ID3D11DeviceContext_PSGetShaderResources(c, 0, 1, &v); if (v) ID3D11ShaderResourceView_GetResource(v, &r);
+    p = r; REL(r); REL(v); return p;
 }
 static int fmt_rgba8(DXGI_FORMAT f) { return f == DXGI_FORMAT_R8G8B8A8_UNORM || f == DXGI_FORMAT_R8G8B8A8_TYPELESS; }
 /* the inputs of the step that has just been drawn: velocity map of the scene's size and the last tiles? Then keep them */
@@ -3822,18 +3940,24 @@ static int mb_watch(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *cons
 {
     D3D11_TEXTURE2D_DESC d; ID3D11Resource *res = NULL; UINT i; int one, hide = 0;
     if (g_sc_raw || g_up_in || ID3D11DeviceContext_GetType(c) != D3D11_DEVICE_CONTEXT_IMMEDIATE) return 0;
-    if (g_mb.step == 4 && mb_take(c)) g_mb.step = 0;
+    if (g_mb.step == 4 && mb_take(c)) {
+        g_mb.step = 0;
+#if DBG
+        g_mb_hid++;
+#endif
+    }
     if (!g_cfg.mblur || g_cfg.mode == MODE_NATIVE) { g_mb.step = 0; return 0; }
     one = n && rt && rt[0] && !ds; for (i = 1; one && i < n; i++) if (rt[i]) one = 0;
     if (!one || !view_desc((ID3D11View *)rt[0], &d, &res)) { if (g_mb.step == 4) mb_lost(); g_mb.step = 0; return 0; }
     if (g_mb.step == 4) { if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && d.Height == g_mb.h && ++g_mb.binds <= 3) hide = 1; else mb_lost(); }   /* the game binds a target twice before it draws */
-    if (!hide && fmt_rgba8(d.Format) && d.Width <= 64 && d.Height >= 200) { g_mb.step = 1; g_mb.tw = d.Width; g_mb.h = d.Height; }
+    if (!hide && fmt_rgba8(d.Format) && d.Width <= 64 && d.Height >= 200) { g_mb.step = 1; g_mb.tw = d.Width; g_mb.h = d.Height; g_mb.copied = 0; }
     else if (!hide && g_mb.step) {
         int tiles = fmt_rgba8(d.Format) && d.Width == g_mb.tw && d.Height <= 64;
         if (g_mb.step == 1 && tiles) { g_mb.step = 2; g_mb.th = d.Height; g_mb.last = res; }
         else if (g_mb.step == 2 && tiles && d.Height == g_mb.th) { if ((void *)res != g_mb.last) { g_mb.step = 3; g_mb.last = res; } }
         else if (g_mb.step == 3 && (void *)res == g_mb.last) { }
-        else if (g_mb.step == 3 && d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && d.Height == g_mb.h && g_mb.run && !g_mb.failed) { g_mb.step = 4; g_mb.binds = 1; hide = 1; }
+        else if (g_mb.step == 3 && !g_mb.copied && d.Format == DXGI_FORMAT_R11G11B10_FLOAT && d.Height == g_mb.h) g_mb.copied = 1;
+        else if (g_mb.step == 3 && d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && d.Height == g_mb.h && g_mb.run && !g_mb.failed && (!g_mb.copied || ps_src(c) == (void *)res)) {   /* after a copy the blur goes back into the copied scene: undrawn, that scene stays whole */ g_mb.step = 4; g_mb.binds = 1; hide = 1; }
         else g_mb.step = 0;
     }
     REL(res); return hide;
@@ -3872,13 +3996,76 @@ static void STDMETHODCALLTYPE my_OMSetDS(ID3D11DeviceContext *c, ID3D11DepthSten
     if (g_df_state == 1 && ds) { D3D11_DEPTH_STENCIL_DESC fd; ID3D11DepthStencilState_GetDesc(ds, &fd);
         if (fd.DepthEnable && fd.DepthFunc == D3D11_COMPARISON_ALWAYS && fd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL && !fd.StencilEnable) g_df_state = 2; }
 }
+#if DBG
+/* viewtrace N: for N render target changes of the immediate context: number since the upscale, size and format of the target, and whether the camera in A_POST_VIEW is already another one */
+static void vt_watch(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt)
+{
+    D3D11_TEXTURE2D_DESC d; ID3D11Resource *r = NULL; const float *V; int i, same;
+    if (g_vtr <= 0 || ID3D11DeviceContext_GetType(c) != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+    g_vtr--; g_vtr_n++; memset(&d, 0, sizeof d); V = (const float *)WH(A_POST_VIEW);
+    for (same = 1, i = 0; i < 16; i++) if (V[i] != g_prev_view[i]) same = 0;
+    if (n && rt && rt[0]) { ID3D11RenderTargetView_GetResource(rt[0], &r); if (r) { D3D11_RESOURCE_DIMENSION rd; ID3D11Resource_GetType(r, &rd); if (rd == D3D11_RESOURCE_DIMENSION_TEXTURE2D) ID3D11Texture2D_GetDesc((ID3D11Texture2D *)r, &d); ID3D11Resource_Release(r); } }   /* r is only printed below */
+    LOG(log_s("vt f "); log_u(g_dl.frames); log_s(" n "); log_i(g_vtr_n); log_s(" rts "); log_u(n); log_s(" "); log_u(d.Width); log_s("x"); log_u(d.Height); log_s(" fmt "); log_u(d.Format);
+        log_s(same ? " view old" : " view NEW");
+        { ID3D11ShaderResourceView *sr[3] = { 0 }; ID3D11Resource *q; log_s(" rt "); log_u((unsigned int)((UINT_PTR)r >> 4 & 0xffffff)); log_s(" drawn from");
+          ID3D11DeviceContext_PSGetShaderResources(c, 0, 3, sr); for (i = 0; i < 3; i++) { q = NULL; if (sr[i]) { ID3D11ShaderResourceView_GetResource(sr[i], &q); REL(sr[i]); } log_s(" "); log_u((unsigned int)((UINT_PTR)q >> 4 & 0xffffff)); REL(q); } });
+}
+#endif
 static void STDMETHODCALLTYPE my_OMSetRT(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, ID3D11DepthStencilView *ds)
 {
     static ID3D11RenderTargetView *const none[1]; int hide;
+#if DBG
+    vt_watch(c, n, rt);
+#endif
     dof_watch(c, n, rt); hide = mb_watch(c, n, rt, ds); rt_track(c, rt, n, ds); g_tick_ctx = c; frame_tick(); g_ctxh[ctxh_find(c)].omrt(c, hide ? 1 : n, hide ? none : rt, ds);
 }
 static void STDMETHODCALLTYPE my_OMSetRTUAV(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, ID3D11DepthStencilView *ds, UINT us, UINT nu, ID3D11UnorderedAccessView *const *uav, const UINT *ic)
 { if (n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) { mb_watch(c, 0, NULL, NULL); rt_track(c, rt, n, ds); } g_ctxh[ctxh_find(c)].omrtuav(c, n, rt, ds, us, nu, uav, ic); }
+/* Overlays: see g_ov in fg.h. The engine's own function for a picture on the screen (IRenderer::Draw2dImage) draws one quad, 24 bytes per corner: position,
+ * colour, texture. The interface is drawn by Scaleform with 4 to 20 bytes. Seen in the game with uitrace, 2026-12-27. */
+#if DBG
+static void ov_trace(ID3D11DeviceContext *c, int indexed, UINT n, UINT start)   /* console: uitrace N */
+{
+    ID3D11RenderTargetView *rt = NULL; ID3D11Resource *r = NULL; ID3D11Buffer *vb = NULL, *st = NULL; ID3D11BlendState *bs = NULL; ID3D11ShaderResourceView *sv = NULL; ID3D11PixelShader *ps = NULL; ID3D11Device *dev = NULL;
+    UINT stride = 0, off = 0, nv = 1, sm, i; D3D11_VIEWPORT vp; D3D11_PRIMITIVE_TOPOLOGY tp; float bf[4]; D3D11_BLEND_DESC bd; D3D11_TEXTURE2D_DESC td; D3D11_BUFFER_DESC b; D3D11_MAPPED_SUBRESOURCE m; D3D11_BOX box;
+    ID3D11DeviceContext_OMGetRenderTargets(c, 1, &rt, NULL); if (rt) ID3D11RenderTargetView_GetResource(rt, &r);
+    ID3D11DeviceContext_IAGetVertexBuffers(c, 0, 1, &vb, &stride, &off); ID3D11DeviceContext_IAGetPrimitiveTopology(c, &tp); memset(&vp, 0, sizeof vp); ID3D11DeviceContext_RSGetViewports(c, &nv, &vp);
+    ID3D11DeviceContext_OMGetBlendState(c, &bs, bf, &sm); ID3D11DeviceContext_PSGetShaderResources(c, 0, 1, &sv); ID3D11DeviceContext_PSGetShader(c, &ps, NULL, NULL);
+    EnterCriticalSection(&g_log_cs); log_s("ui: "); log_s(indexed ? "indexed " : "draw "); log_u(n); log_s(" topology "); log_i((int)tp); log_s(" stride "); log_u(stride); log_s(r == g_ov.to ? " screen " : " other "); log_u((UINT)vp.Width); log_s("x"); log_u((UINT)vp.Height); log_s(" ps "); log_x((ULONG_PTR)ps);
+    if (bs) { ID3D11BlendState_GetDesc(bs, &bd); log_s(bd.RenderTarget[0].BlendEnable ? " blend " : " solid "); log_i(bd.RenderTarget[0].SrcBlend); log_s(","); log_i(bd.RenderTarget[0].DestBlend); log_s(","); log_i(bd.RenderTarget[0].BlendOp); log_s(" mask "); log_i(bd.RenderTarget[0].RenderTargetWriteMask); }
+    if (sv) { ID3D11Resource *tr = NULL; ID3D11ShaderResourceView_GetResource(sv, &tr); if (tex_desc(tr, &td)) { log_s(" texture "); log_u(td.Width); log_s("x"); log_u(td.Height); log_s(" fmt "); log_u(td.Format); } REL(tr); }
+    if (vb && !indexed && stride >= 12 && n <= 6) {
+        ID3D11Buffer_GetDesc(vb, &b); ID3D11DeviceContext_GetDevice(c, &dev); b.ByteWidth = stride * n; b.Usage = D3D11_USAGE_STAGING; b.BindFlags = 0; b.MiscFlags = 0; b.StructureByteStride = 0; b.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (SUCCEEDED(ID3D11Device_CreateBuffer(dev, &b, NULL, &st))) {
+            box.left = off + start * stride; box.right = box.left + stride * n; box.top = box.front = 0; box.bottom = box.back = 1;
+            ID3D11DeviceContext_CopySubresourceRegion(c, (ID3D11Resource *)st, 0, 0, 0, 0, (ID3D11Resource *)vb, 0, &box);
+            if (SUCCEEDED(ID3D11DeviceContext_Map(c, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+                for (i = 0; i < n; i++) { const float *f = (const float *)((const BYTE *)m.pData + i * stride); log_s(" ("); log_i((int)f[0]); log_s(","); log_i((int)f[1]); if (stride == 24) { log_s(" c "); log_x(((const DWORD *)f)[3]); } log_s(")"); }
+                ID3D11DeviceContext_Unmap(c, (ID3D11Resource *)st, 0); } } }
+    log_end(); LeaveCriticalSection(&g_log_cs);
+    REL(rt); REL(r); REL(vb); REL(st); REL(bs); REL(sv); REL(ps); REL(dev);
+}
+#endif
+static void ov_draw(ID3D11DeviceContext *c, int indexed, UINT n, UINT start)   /* the game has just drawn this */
+{
+    ID3D11RenderTargetView *rt = NULL; ID3D11Resource *r = NULL; ID3D11Buffer *vb = NULL; UINT stride = 0, off = 0, nv = 1; D3D11_VIEWPORT vp; int here;
+#if DBG
+    if (g_ov.trace > 0) ov_trace(c, indexed, n, start);
+#else
+    (void)indexed; (void)start;
+#endif
+    if (!g_ov.watch) return;
+    ID3D11DeviceContext_OMGetRenderTargets(c, 1, &rt, NULL); if (rt) ID3D11RenderTargetView_GetResource(rt, &r);
+    here = r == g_ov.to; REL(rt); REL(r); if (!here) return;   /* a picture of its own the interface makes first */
+    memset(&vp, 0, sizeof vp); ID3D11DeviceContext_RSGetViewports(c, &nv, &vp);
+    ID3D11DeviceContext_IAGetVertexBuffers(c, 0, 1, &vb, &stride, &off); REL(vb);
+    if ((n == 4 || n == 6) && stride == 24 && nv && vp.Width >= (float)g_fg.hud.w && vp.Height >= (float)g_fg.hud.h) ov_take(c);
+    else { g_ov.watch = 0; if (g_ov.trace <= 0) g_ov.c = NULL; }   /* the interface begins: nothing after it belongs to the scene */
+}
+static void STDMETHODCALLTYPE my_Draw(ID3D11DeviceContext *c, UINT n, UINT start)
+{ g_ctxh[ctxh_find(c)].draw(c, n, start); if (g_ov.c == c) ov_draw(c, 0, n, start); }
+static void STDMETHODCALLTYPE my_DrawIndexed(ID3D11DeviceContext *c, UINT n, UINT start, INT base)
+{ g_ctxh[ctxh_find(c)].drawi(c, n, start, base); if (g_ov.c == c) ov_draw(c, 1, n, start); }
 static const WCHAR *mod_name(ULONG_PTR addr, ULONG_PTR *base, WCHAR *buf, int n);
 static void log_mod(ULONG_PTR a) { ULONG_PTR base; WCHAR nm[MAX_PATH]; const WCHAR *bn = mod_name(a, &base, nm, MAX_PATH); if (bn) { log_w(bn); log_s("+"); log_x(a - base); } else log_x(a); }
 static HMODULE mod_of(void *fn) { HMODULE m = NULL; return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)fn, &m) ? m : NULL; }
@@ -3904,13 +4091,13 @@ static int vt_replace(ID3D11DeviceContext *ctx, void **own)
     if (!bad) *(void ***)ctx = own;
     return !bad;
 }
-#define CTXH_N 9
+#define CTXH_N 11
 static void hook_vt(ID3D11DeviceContext *ctx, void **vt)
 {
-    /* the nine entries we take: 6 x SetSamplers, OMSetRenderTargets, OMSetRenderTargetsAndUnorderedAccessViews, OMSetDepthStencilState */
-    static const int idx[CTXH_N] = { 10, 26, 32, 61, 65, 70, 33, 34, 36 };
+    /* the entries we take: 6 x SetSamplers, OMSetRenderTargets, OMSetRenderTargetsAndUnorderedAccessViews, OMSetDepthStencilState, Draw, DrawIndexed */
+    static const int idx[CTXH_N] = { 10, 26, 32, 61, 65, 70, 33, 34, 36, 13, 12 };
     void *const mine[CTXH_N] = { (void *)my_PSSetSamplers, (void *)my_VSSetSamplers, (void *)my_GSSetSamplers, (void *)my_HSSetSamplers, (void *)my_DSSetSamplers, (void *)my_CSSetSamplers,
-                                 (void *)my_OMSetRT, (void *)my_OMSetRTUAV, (void *)my_OMSetDS };
+                                 (void *)my_OMSetRT, (void *)my_OMSetRTUAV, (void *)my_OMSetDS, (void *)my_Draw, (void *)my_DrawIndexed };
     static int rehooks[CTXH_MAX], limited[CTXH_MAX], logs[CTXH_MAX], foreign[CTXH_MAX]; static DWORD win_t0[CTXH_MAX];
     void **save[CTXH_N]; DWORD old, tmp; int i, slot, rehook, lost = 0;
     for (slot = 0; slot < g_ctxh_n; slot++) if (g_ctxh[slot].vt == vt) break;
@@ -3918,7 +4105,7 @@ static void hook_vt(ID3D11DeviceContext *ctx, void **vt)
     rehook = slot < g_ctxh_n;
     if (g_mac && !rehook && !readable((const BYTE *)&vt[10], 61 * sizeof(void *))) return;
     for (i = 0; i < 6; i++) save[i] = (void **)&g_ctxh[slot].ss[i];
-    save[6] = (void **)&g_ctxh[slot].omrt; save[7] = (void **)&g_ctxh[slot].omrtuav; save[8] = (void **)&g_ctxh[slot].omds;
+    save[6] = (void **)&g_ctxh[slot].omrt; save[7] = (void **)&g_ctxh[slot].omrtuav; save[8] = (void **)&g_ctxh[slot].omds; save[9] = (void **)&g_ctxh[slot].draw; save[10] = (void **)&g_ctxh[slot].drawi;
     /* An entry that is not ours any more: the D3D11 runtime put its own function back (0.7.1/0.7.5: now and then after creation, every frame
      * behind ReShade's proxy; 1.0.0: again and again with the Steam overlay of December 2026) -> take it again. A function of ANOTHER
      * module is a hook some program put on top of ours: leave it, it calls us; saving it as "original" would make an endless loop. */

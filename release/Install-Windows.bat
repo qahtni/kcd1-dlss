@@ -17,8 +17,9 @@ rem   1. Checks the game is closed.
 @OPTI@rem      A different version.dll or OptiScaler.dll that is already there is left alone.
 rem      Frame generation (install\FrameGeneration): its files go to Bin\Win64 too, their licences to
 rem      Bin\Win64\KCDDLSS-Licenses. It stays off until you switch it on in the game's menu.
-rem   3. Renames a standalone KCDGrassFix.asi (30 FPS Grass Fix) to KCDGrassFix.asi.off: this mod
-rem      contains the same fix. The uninstaller renames it back.
+rem   3. Renames a standalone KCDGrassFix.asi (30 FPS Grass Fix) to KCDGrassFix.asi.off, and the
+rem      KCDWater.asi of the Grass and Water Fix 1.1.0 to KCDWater.asi.off: this mod contains the
+rem      same fixes. The uninstaller renames them back.
 rem   4. Copies the uninstaller, the report script and the README to the game folder (KCDDLSS-*).
 rem No game file is changed. The mod sets the game up itself at every start (native-resolution
 rem output, TAA off, motion vectors on, full-resolution GI): no user.cfg edits needed.
@@ -91,8 +92,8 @@ if exist "%B%\KCDDLSS.ini" (
 @OPTI@if not exist "%B%\OptiScaler.ini" copy /y "%SELF%\install\OptiScaler\OptiScaler.ini" "%B%\OptiScaler.ini" >nul
 @OPTI@rem OptiScaler.ini (also a kept one): GPU spoofing off. With it on, OptiScaler 0.9.4 can hang at start when another game in the same Steam library has DLSS.
 @OPTI@set "OINI=%B%\OptiScaler.ini"
-@OPTI@powershell -NoProfile -ExecutionPolicy Bypass -Command "$f=$env:OINI; $t=@([IO.File]::ReadAllLines($f) | ForEach-Object { $_ -replace '^\s*(Dxgi|StreamlineSpoofing)\s*=.*$', '${1}=false' }); [IO.File]::WriteAllLines($f, $t)" >nul 2>&1
-@OPTI@findstr /r /i /c:"^Dxgi=false" "%OINI%" >nul && echo Settings: OptiScaler.ini set to Dxgi=false and StreamlineSpoofing=false ^(GPU spoofing off^). || echo Settings: could not edit OptiScaler.ini. Set Dxgi=false and StreamlineSpoofing=false in %BN%\OptiScaler.ini yourself.
+@OPTI@powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $f=$env:OINI; $t=@([IO.File]::ReadAllLines($f) | ForEach-Object { $_ -replace '^\s*(Dxgi|StreamlineSpoofing)\s*=.*$', '${1}=false' }); [IO.File]::WriteAllLines($f, $t); if ([IO.File]::ReadAllLines($f) -match '^Dxgi=false') { exit 5 }" >nul 2>&1
+@OPTI@if "%ERRORLEVEL%"=="5" (echo Settings: OptiScaler.ini set to Dxgi=false and StreamlineSpoofing=false ^(GPU spoofing off^).) else echo Settings: could not edit OptiScaler.ini. Set Dxgi=false and StreamlineSpoofing=false in %BN%\OptiScaler.ini yourself.
 @OPTI@if not exist "%B%\OptiScaler-Licenses" mkdir "%B%\OptiScaler-Licenses"
 @OPTI@copy /y "%SELF%\install\OptiScaler\Licenses\*.*" "%B%\OptiScaler-Licenses" >nul 2>nul
 @OPTI@echo OptiScaler: %BN%\OptiScaler.dll and its FSR / XeSS files copied ^(OptiScaler @OPTI_VERSION@^).
@@ -102,8 +103,8 @@ if exist "%B%\KCDDLSS.ini" (
 @OPTI@:optiini
 @OPTI@rem KCDDLSS.ini: NgxDll = OptiScaler.dll (the line is replaced, or added if an old ini has none)
 @OPTI@set "KINI=%B%\KCDDLSS.ini"
-@OPTI@powershell -NoProfile -ExecutionPolicy Bypass -Command "$f=$env:KINI; $n=0; $t=@([IO.File]::ReadAllLines($f) | ForEach-Object { if ($_ -match '^\s*NgxDll\s*=') { $n++; 'NgxDll = OptiScaler.dll' } else { $_ } }); if ($n -eq 0) { $t += 'NgxDll = OptiScaler.dll' }; [IO.File]::WriteAllLines($f, $t)" >nul 2>&1
-@OPTI@findstr /r /i /c:"^NgxDll = OptiScaler\.dll" "%KINI%" >nul && echo Settings: KCDDLSS.ini set to NgxDll = OptiScaler.dll ^(the mod uses OptiScaler^). || echo Settings: could not edit KCDDLSS.ini. Set the line NgxDll = OptiScaler.dll in %BN%\KCDDLSS.ini yourself.
+@OPTI@powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $f=$env:KINI; $n=0; $t=@([IO.File]::ReadAllLines($f) | ForEach-Object { if ($_ -match '^\s*NgxDll\s*=') { $n++; 'NgxDll = OptiScaler.dll' } else { $_ } }); if ($n -eq 0) { $t += 'NgxDll = OptiScaler.dll' }; [IO.File]::WriteAllLines($f, $t); if ([IO.File]::ReadAllLines($f) -match '^NgxDll = OptiScaler\.dll') { exit 5 }" >nul 2>&1
+@OPTI@if "%ERRORLEVEL%"=="5" (echo Settings: KCDDLSS.ini set to NgxDll = OptiScaler.dll ^(the mod uses OptiScaler^).) else echo Settings: could not edit KCDDLSS.ini. Set the line NgxDll = OptiScaler.dll in %BN%\KCDDLSS.ini yourself.
 rem Frame generation (off until switched on in the menu). An AMD library that is already there stays; NVIDIA's files belong together and must match the mod.
 set "FGERR="
 for %%F in (@FG_SIZES@) do for /f "tokens=1 delims=:" %%X in ("%%F") do call :fgcopy "%%X"
@@ -133,12 +134,15 @@ echo         another mod^): rename it to version.dll.old and run this installer 
 
 :grass
 if exist "%B%\KCDGrassFix.asi" (
-  ren "%B%\KCDGrassFix.asi" "KCDGrassFix.asi.off" && echo Grass: standalone 30 FPS Grass Fix set aside as KCDGrassFix.asi.off ^(this mod contains it^).
+  move /y "%B%\KCDGrassFix.asi" "%B%\KCDGrassFix.asi.off" >nul && echo Grass: standalone 30 FPS Grass Fix set aside as KCDGrassFix.asi.off ^(this mod contains it^).
+)
+if exist "%B%\KCDWater.asi" (
+  move /y "%B%\KCDWater.asi" "%B%\KCDWater.asi.off" >nul && echo Water: separate water plugin set aside as KCDWater.asi.off ^(this mod contains it^).
 )
 
 rem Options-menu rows: since 0.8.0 the plugin adds them to the page in memory. The Mods\KCDDLSS pak of BETA 1/2 must go (it would double the rows).
 if exist "%GAME%\Mods\KCDDLSS" (rmdir /s /q "%GAME%\Mods\KCDDLSS" && echo Menu: old Mods\KCDDLSS pak of BETA 1/2 removed ^(the rows now come from the plugin itself^).)
-if exist "%GAME%\Mods\mod_order.txt" (findstr /i /x "KCDDLSS" "%GAME%\Mods\mod_order.txt" >nul && (findstr /v /i /x "KCDDLSS" "%GAME%\Mods\mod_order.txt" > "%GAME%\Mods\mod_order.kcddlss-tmp" & move /y "%GAME%\Mods\mod_order.kcddlss-tmp" "%GAME%\Mods\mod_order.txt" >nul))
+if exist "%GAME%\Mods\mod_order.txt" (findstr /i /x "KCDDLSS" "%GAME%\Mods\mod_order.txt" >nul 2>nul && (findstr /v /i /x "KCDDLSS" "%GAME%\Mods\mod_order.txt" > "%GAME%\Mods\mod_order.kcddlss-tmp" & move /y "%GAME%\Mods\mod_order.kcddlss-tmp" "%GAME%\Mods\mod_order.txt" >nul))
 
 copy /y "%SELF%\Uninstall-Windows.bat" "%GAME%\KCDDLSS-Uninstall.bat" >nul && echo Uninstaller copied to the game folder: KCDDLSS-Uninstall.bat
 copy /y "%SELF%\Report-Windows.bat" "%GAME%\KCDDLSS-Report.bat" >nul 2>nul

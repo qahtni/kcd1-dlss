@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.5 (2026-12-28)
+
+- Fix: grass and bushes behind the depth of field sparkled for a second or two when a conversation started. The game blurs its small picture before the upscale, and that picture is made of other pixels in every frame, so the blur turned bright pixels into small discs that jumped about. The blurred background is now averaged over the last frames first: 91 to 92 % less flicker in what the upscaler gets, same brightness. Part of `StableBlur`.
+- Fix: the motion blur fix of 2.0.4 did not work in conversations and wherever else the background is blurred. The game copies the scene once more there, and the mod did not find the step.
+- Fix: with Frame Generation on, blood, low health, low stamina and other effects over the whole screen ran at the game's own frame rate, with speckles inside the blood drops. They are part of the scene for frame generation now.
+- Fix: the installers left the separate water plugin of the 30 FPS Grass & Water Fix 1.1.0 (`KCDWater.asi`) in place, and the built-in water fix then stayed off. They set it aside now, like `KCDGrassFix.asi`, and the uninstallers put it back.
+- Fix (Windows): with the game in a folder with letters outside English, the uninstaller could empty the load order of other mods (`Mods\mod_order.txt`). It now changes that file only to take this mod out of it.
+
 ## 2.0.4 (2026-12-27)
 
 - Fix: with Motion Blur on, everything that moved had jagged edges behind the blur, with every upscaler. The game blurs its small picture before the upscale, so the upscaler got pixels that were smeared already and different in every frame. It now gets the picture without blur, and the same blur is drawn on the finished, full-size picture, from the game's own velocity map: camera and object blur, strength and length as before. `CleanMotionBlur = 0` in `KCDDLSS.ini` brings the game's own back.

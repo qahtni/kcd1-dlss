@@ -554,6 +554,27 @@ static void oq_collect(int all)   /* render thread, outside Present: free the qu
     }
     g_oq.n = k;
 }
+/* ---- Overlays. Blood, a dark edge when health or stamina is low, a blackout: the game draws them as pictures over the whole screen, after the upscaler and
+ * before the interface. What differs from the scene counts as interface and is shown as it is in made frames too, so under an overlay the whole picture ran
+ * at the game's own frame rate. So the scene for frame generation is taken again after each of them, until the interface begins. ov_draw() finds them. It has
+ * to be right then: KCDHDR changes the brightness of the target just before the first draw of the interface (its UIBrightness) and converts by that state. */
+static struct { ID3D11DeviceContext *c; ID3D11Resource *to; int watch, taken, said, off, trace; } g_ov;   /* c set = the draws of this context are looked at */
+static void ov_arm(ID3D11DeviceContext *c, ID3D11Resource *to)   /* the finished scene has just been put on the game's target; to is only compared */
+{
+    g_ov.to = to; g_ov.taken = 0; g_ov.watch = g_fg.have && !g_ov.off; g_ov.c = g_ov.watch || g_ov.trace > 0 ? c : NULL;
+#ifdef KCDDLSS_DEBUG
+    if (g_ov.trace > 0) LOG(log_s("ui: ---- frame, input "); log_i(g_fg.have));
+#endif
+}
+static void ov_take(ID3D11DeviceContext *c)
+{
+    if (g_fg.ten) { ID3D11DeviceContext *k = g_ov.c; g_ov.c = NULL; if (g_hd.Convert((ID3D11Texture2D *)g_ov.to, g_fg.hud.rtv, 0)) g_ov.taken++; g_ov.c = k;   /* its own draw is none of the game's */
+        g_up_in = 1; hook_ctx(c); g_up_in = 0; }   /* as after the upscale: its passes make the runtime write its own functions back, and the next overlay needs ours */
+    else { ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)g_fg.hud.t11, g_ov.to); g_ov.taken++; }
+    if (g_ov.taken && !g_ov.said) { g_ov.said = 1; LOG(log_s("fg: overlay over the whole screen: goes to frame generation as part of the scene")); }
+}
+static void ov_end(void) { if (g_ov.trace > 0) g_ov.trace--; g_ov.c = NULL; g_ov.to = NULL; g_ov.watch = 0; }   /* at Present */
+
 /* ---- Fades to black. The game draws the fade (start and end of a conversation, sleeping, travelling) over the finished scene, like the interface. Frame generation
  * gets the scene without interface and takes every pixel that differs from the finished picture as interface: shown as it is. But where both are black, as in the
  * bars above and below a conversation, it mixes the scenes of this frame and the last, and the last one had no bars yet, it was only hidden by the fade: strips of
@@ -606,6 +627,7 @@ static HRESULT fg_present(UINT sync, UINT flags)
     HRESULT hr;
     if (g_oq.n) oq_collect(0);
     if (flags & DXGI_PRESENT_TEST) return IDXGISwapChain4_Present(g_fg.sc, sync, flags);
+    ov_end();
     if (!g_fg.ten) return fg_present_(sync, flags);
     fg_hd_mode();
     if (!g_hd.Convert(g_fg.bb.t11, g_fg.fin.rtv, KCDHDR_FINAL)) { static int n; if (n++ < 5) { LOG(log_s("fg: KCDHDR did not convert this frame")); g_fg.have = 0; } }
@@ -735,6 +757,7 @@ static void fg_teardown(void)
     fg_idle(); fg_ctx_free(); fg_bufs_free();
     if (g_fg.sl) fgsl_shutdown();           /* before the device goes */
     fg_tex_free(&g_fg.hud); fg_tex_free(&g_fg.dep); fg_tex_free(&g_fg.mv); fg_tex_free(&g_fg.bb); fg_tex_free(&g_fg.fin); REL(g_fg.dps);
+    g_ov.c = NULL; g_ov.to = NULL; g_ov.watch = 0;
     REL(g_fg.sc);
     if (g_fg.scctx) { g_fg.Destroy(&g_fg.scctx, NULL); g_fg.scctx = NULL; }
     oq_collect(1);
