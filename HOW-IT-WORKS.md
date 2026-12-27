@@ -29,12 +29,17 @@ DLSS needs per-pixel motion. The game has two sources and the plugin uses both:
 - Each frame the plugin adds a sub-pixel offset (a Halton(2,3) sequence; the phase count grows with the upscale ratio, 8 for DLAA up to 64) to the camera projection, so DLSS gets different samples over time. The same offset is passed to DLSS so it can undo it.
 - Texture sampling at a lower render size would pick blurrier mip levels. The plugin biases the game's samplers by `log2(renderW / nativeW)` plus the ini offset (NVIDIA's and AMD's guidance: -1.0; Intel: 0), by swapping each sampler the game binds for a biased twin from a cache, so a live mode change re-biases everything at once.
 
+## Motion blur
+
+The game blurs the small HDR scene before the upscale. The upscaler then gets pixels that are already smeared, and other ones in every frame because of the jitter, so moving things stay jagged. The plugin recognises the game's blur step by the order of the render targets before it (a strip of velocity tiles as high as the scene, two small tile textures, then the scene), binds no target for that one step and keeps its inputs, the packed velocity map and the tiles. After the upscaler and the sharpening it draws the same blur on the full-size picture: between the tiles the direction is interpolated instead of picked at random (nothing cleans up noise after it), there are more samples for longer trails, and light is added in squared values with the highlights stretched again, so bright things keep a bright trail. If the step is not where it should be three times in a row, or the upscaler gave no picture, the game's own blur stays.
+
 ## Frame generation
 
 The game is D3D11 and every frame generation library needs D3D12. With `FrameGeneration` on, the plugin gives the game its own `IDXGISwapChain` (`tools/asi/fg.h`):
 
 - The back buffer the game draws into is a D3D11 texture shared with a D3D12 device on the same adapter. `Present` copies it into the library's D3D12 swap chain, which makes the extra frames and paces them.
 - The library gets what DLSS already gets: depth and motion vectors at render size, plus the upscaled picture before the UI is drawn, so the UI comes from the finished frame and does not smear.
+- While a fade to black covers the screen (decided on the graphics card from 24x14 places of both pictures), the finished picture takes the place of the one before the UI. Otherwise the scene under the fade shows through in made frames wherever both pictures are black.
 - A shared fence keeps the order: the D3D11 queue signals, the D3D12 queue waits, works and signals back.
 - Frames without DLSS input (loading screens, videos) are shown as they are.
 - Two libraries: AMD FidelityFX (always 2x) and NVIDIA DLSS Frame Generation through Streamline (`tools/asi/fgsl.cpp`, C++ because of the headers), used when its files are there and the card can do it.

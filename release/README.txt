@@ -119,6 +119,9 @@ MipBiasOffset = -1.0: texture detail. Closer to 0 = softer, less shimmer.
 GIFullRes = 1: finer global illumination, which looks blocky at DLSS render
   sizes otherwise. 0 = the game's own, faster. (Steam Deck: 0 from the first
   start; change it if you like.)
+CleanMotionBlur = 1: draws the game's motion blur after the upscaler, so moving
+  things keep smooth edges. 0 = the game's own. Needs Motion Blur on in the
+  game's settings.
 InventoryFix = 1: smooth outline of the character in the inventory.
 SmoothRipples = 1: water ripples move at the full frame rate. 0 = the game's own.
 @STD@  Not on a Mac.
@@ -167,6 +170,11 @@ MacBook Air M5 (macOS 27.2, CrossOver 26.3).
 
 CHANGES
 @VERSION@
+- Fixed: with Motion Blur on, everything that moved had jagged edges behind the
+  blur, in every mode (KCDDLSS.ini: CleanMotionBlur = 0 turns this off).
+- Fixed: with Frame Generation on, strips above and below the picture could flash
+  up at the start of a conversation.
+2.0.3
 - Fixed: hair flickered at its edges in front of a blurred background, most of
   all in conversations. It also keeps its thin strands there now.
 - Fixed: water ripples moved unevenly below 40 fps.

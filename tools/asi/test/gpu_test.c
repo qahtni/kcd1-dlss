@@ -217,13 +217,88 @@ static void test_edge(void)   /* depth of field, last step: a hair strand withou
 #undef LAST
 #undef AT
 }
+/* motion blur after the upscaler: the game's step is found by its order and gets no target, its inputs are kept, and our pass draws the same blur. After test_table: through the real hook */
+#define MW 320
+#define MH 208
+static BYTE m_vel[MW * MH * 4], m_tile[16 * 16 * 4], m_in[MW * 2 * MH * 2 * 4], m_out[MW * 2 * MH * 2 * 4];
+static BYTE m_enc(float v) { float e = v < 0 ? -v : v, q = e; int i; if (e > 0) for (i = 0; i < 40; i++) q = 0.5f * (q + e / q); return (BYTE)(((v < 0 ? -q : q) * 0.5f + 127.0f / 255) * 255 + 0.5f); }
+static void m_set(float vx, float vy) { int i; float n = vx * vx + vy * vy, q = 1; BYTE x = m_enc(vx), y = m_enc(vy), z; if (n > 0) { for (i = 0; i < 40; i++) q = 0.5f * (q + n / q); n = q * 32; q = 1; for (i = 0; i < 40; i++) q = 0.5f * (q + n / q); } else q = 0; z = q > 1 ? 255 : (BYTE)(q * 255 + 0.5f);
+    for (i = 0; i < MW * MH; i++) { m_vel[i * 4] = x; m_vel[i * 4 + 1] = y; m_vel[i * 4 + 2] = z; m_vel[i * 4 + 3] = 20; } for (i = 0; i < 256; i++) { m_tile[i * 4] = x; m_tile[i * 4 + 1] = y; m_tile[i * 4 + 2] = z; } }
+static void test_mblur(void)
+{
+    enum { STRIP, TILE1, TILE2, VEL, SCENE, HALF, NT }; const UINT b = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; const DXGI_FORMAT u8 = DXGI_FORMAT_R8G8B8A8_UNORM, f16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    ID3D11Texture2D *t[NT], *up; ID3D11RenderTargetView *rt[NT], *now; ID3D11ShaderResourceView *sr[NT]; ID3D11Resource *r; int i, x, y, c, bad, mode = g_cfg.mode; const int P = MW * 2; BYTE *q;
+    ID3D11DeviceContext_ClearState(C); g_cfg.mode = 3; g_cfg.mblur = 1; g_dl.jx = g_dl.jy = 0; m_set(0, 0);
+    t[STRIP] = mktex(16, MH, b, u8, D3D11_USAGE_DEFAULT, NULL, 0); t[TILE1] = mktex(16, 16, b, u8, D3D11_USAGE_DEFAULT, NULL, 0); t[TILE2] = mktex(16, 16, b, u8, D3D11_USAGE_DEFAULT, m_tile, 64);
+    t[VEL] = mktex(MW, MH, b, u8, D3D11_USAGE_DEFAULT, m_vel, MW * 4); t[SCENE] = mktex(MW, MH, b, f16, D3D11_USAGE_DEFAULT, NULL, 0); t[HALF] = mktex(MW / 2, MH / 2, b, f16, D3D11_USAGE_DEFAULT, NULL, 0);
+    for (i = 0; i < NT; i++) { rt[i] = NULL; sr[i] = NULL; T(SUCCEEDED(ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)t[i], NULL, &rt[i]))); T(SUCCEEDED(ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)t[i], NULL, &sr[i]))); }
+    for (y = 0; y < MH * 2; y++) for (x = 0; x < P; x++) { q = &m_in[(y * P + x) * 4]; q[0] = q[1] = q[2] = (BYTE)(x < P / 2 ? 60 : 180); if (y < 60) q[0] = q[1] = q[2] = (BYTE)(y < 30 ? 60 : 180); q[3] = (BYTE)x; }
+    up = mktex(P, MH * 2, b, u8, D3D11_USAGE_DEFAULT, m_in, P * 4);
+#define BIND(k) do { ID3D11DeviceContext_OMSetRenderTargets(C, 1, &rt[k], NULL); ID3D11DeviceContext_OMSetRenderTargets(C, 1, &rt[k], NULL); } while (0)   /* twice, as the game does */
+#define INP(n, k) ID3D11DeviceContext_PSSetShaderResources(C, n, 1, &sr[k])
+#define SEEN() (now = NULL, ID3D11DeviceContext_OMGetRenderTargets(C, 1, &now, NULL), x = now != NULL, now ? (void)ID3D11RenderTargetView_Release(now) : (void)0, x)
+#define FRAME() do { ID3D11DeviceContext_ClearState(C); BIND(VEL); BIND(STRIP); INP(0, VEL); BIND(TILE1); INP(0, STRIP); BIND(TILE2); INP(0, TILE1); BIND(SCENE); INP(1, VEL); INP(2, TILE2); } while (0)
+    g_mb.run = 0; FRAME(); T(SEEN()); BIND(HALF); T(!g_mb.have);                    /* no picture from the upscaler yet: the game's step runs */
+    r = mb_pass(D, C, (ID3D11Resource *)up, 0); T(r == (ID3D11Resource *)up); T(g_mb.run == 1);
+    FRAME(); T(!SEEN()); T(!g_mb.have); BIND(HALF); T(SEEN()); T(g_mb.have && g_mb.step == 0 && !g_mb.run);
+    FRAME(); T(SEEN()); BIND(HALF);                                                 /* the upscaler was not called in between: not hidden again */
+    r = mb_pass(D, C, (ID3D11Resource *)up, 0); T(r == (ID3D11Resource *)g_mb.out && r); T(!g_mb.have && !g_mb.vel && !g_mb.tile);
+    readback(r, m_out, P * 4); for (bad = 0, i = 0; i < (int)sizeof m_out; i++) if (m_out[i] != m_in[i]) bad++;
+    T(bad == 0);                                                                    /* nothing moves: the same picture */
+#define NEWVEL(vx, vy) do { m_set(vx, vy); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)t[VEL], 0, NULL, m_vel, MW * 4, 0); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)t[TILE2], 0, NULL, m_tile, 64, 0); } while (0)
+    NEWVEL(0.05f, 0); FRAME(); T(!SEEN()); BIND(HALF); r = mb_pass(D, C, (ID3D11Resource *)up, 0); readback(r, m_out, P * 4);   /* 32 pixels to the side */
+    y = 200; for (bad = 0, x = P / 2 - 24; x < P / 2 + 24; x++) if (m_out[(y * P + x + 1) * 4] + 6 < m_out[(y * P + x) * 4]) bad++;
+    T(bad == 0); T(m_out[(y * P + P / 2 - 24) * 4] == 60 && m_out[(y * P + P / 2 + 24) * 4] == 180); T(m_out[(y * P + P / 2 - 8) * 4] > 70 && m_out[(y * P + P / 2 + 8) * 4] < 178);   /* a ramp about 32 pixels wide */
+    for (bad = 0, x = 60; x < P - 60; x++) for (c = 0; c < 3; c++) if (m_out[(20 * P + x) * 4 + c] != 60 || m_out[(40 * P + x) * 4 + c] != 180 || m_out[(29 * P + x) * 4 + c] != 60 || m_out[(30 * P + x) * 4 + c] != 180) bad++;
+    T(bad == 0);                                                                    /* an edge along the movement stays sharp */
+    for (bad = 0, i = 3; i < (int)sizeof m_out; i += 4) if (m_out[i] != m_in[i]) bad++;
+    T(bad == 0);
+    t_out("note  gpu: blur of 32 pixels over an edge 60|180:"); for (x = -18; x <= 18; x += 4) { t_out(" "); t_num(m_out[(y * P + P / 2 + x) * 4]); } t_out("\n");
+    FRAME(); INP(1, TILE1); BIND(HALF); T(!g_mb.have && g_mb.step == 0);             /* another step after the tiles: not taken */
+    T(g_mb.miss == 1 && !g_mb.failed && !g_mb.run);
+    mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); BIND(HALF); T(g_mb.miss == 0 && g_mb.have); mb_pass(D, C, (ID3D11Resource *)up, 0);   /* found again: counts from the start */
+    for (i = 0; i < 3; i++) { T(!g_mb.failed); mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); T(!SEEN()); INP(1, TILE1); BIND(HALF); }
+    T(g_mb.failed); mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); T(SEEN()); BIND(HALF); g_mb.failed = g_mb.miss = 0;   /* three wrong ones in a row: the game's step stays for good */
+    mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); for (i = 0; i < 6; i++) BIND(SCENE); T(SEEN()); BIND(HALF);           /* the same target again and again is not hidden forever */
+    g_cfg.mblur = 0; mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); T(SEEN()); BIND(HALF); g_cfg.mblur = 1; g_cfg.mode = MODE_NATIVE; mb_pass(D, C, (ID3D11Resource *)up, 0); FRAME(); T(SEEN()); BIND(HALF);
+    ID3D11DeviceContext_ClearState(C); mb_free(); T(!g_mb.out && !g_mb.in); g_cfg.mode = mode;
+    for (i = 0; i < NT; i++) { REL(rt[i]); REL(sr[i]); IUnknown_AddRef((IUnknown *)t[i]); T(IUnknown_Release((IUnknown *)t[i]) == 1); REL(t[i]); }
+    IUnknown_AddRef((IUnknown *)up); T(IUnknown_Release((IUnknown *)up) == 1); REL(up);
+}
+
+/* frame generation and fades to black: the scene handed over becomes the finished picture only while a fade covers the screen */
+static void test_fade(void)
+{
+    enum { FW = 480, FH = 280 }; static BYTE sc[FW * FH * 4], fi[FW * FH * 4], out[FW * FH * 4]; const UINT b = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; FgTex s, f; ID3D11RenderTargetView *now = NULL; int x, y, i, k, bad;
+    memset(&s, 0, sizeof s); memset(&f, 0, sizeof f); s.w = f.w = FW; s.h = f.h = FH; s.f = f.f = DXGI_FORMAT_R8G8B8A8_UNORM;
+    s.t11 = mktex(FW, FH, b, s.f, D3D11_USAGE_DEFAULT, NULL, 0); f.t11 = mktex(FW, FH, b, f.f, D3D11_USAGE_DEFAULT, NULL, 0);
+    T(SUCCEEDED(ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)s.t11, NULL, &s.rtv))); T(SUCCEEDED(ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)f.t11, NULL, &f.rtv)));
+    for (k = 0; k < 7; k++) {   /* 0 no fade, a little interface; 1 fade at half, bars; 2 all black over a bright scene; 3 a dark panel over 60 %; 4 the fade has just begun (2 %); 5 nothing drawn over it; 6 a brighter interface everywhere */
+        for (y = 0; y < FH; y++) for (x = 0; x < FW; x++) for (i = 0; i < 4; i++) {
+            int v = 90 + (x * 7 + y * 13 + i * 40) % 160, w; BYTE *p = &sc[(y * FW + x) * 4 + i], *q = &fi[(y * FW + x) * 4 + i];
+            if (k == 1 && (y < 34 || y >= FH - 34)) v = 0;                                            /* the bars are in the scene already */
+            w = v; if (k == 0 && x < 100 && y > 100 && y < 180) w = 255; if (k == 1) w = v / 2; if (k == 2) w = 0; if (k == 3 && x < FW * 6 / 10) w = v / 3; if (k == 4) w = v * 96 / 100; if (k == 6) w = v + (255 - v) / 2;
+            *p = (BYTE)(i == 3 ? 255 : v); *q = (BYTE)(i == 3 ? 255 : w);
+        }
+        ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)s.t11, 0, NULL, sc, FW * 4, 0); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)f.t11, 0, NULL, fi, FW * 4, 0);
+        ID3D11DeviceContext_ClearState(C); ID3D11DeviceContext_OMSetRenderTargets(C, 1, &f.rtv, NULL);
+        fade_pass(D, C, &s, &f); T(!g_fade.failed);
+        ID3D11DeviceContext_OMGetRenderTargets(C, 1, &now, NULL); T(now == f.rtv); REL(now);      /* what was bound is bound again */
+        readback((ID3D11Resource *)s.t11, out, FW * 4);
+        for (bad = 0, i = 0; i < FW * FH * 4; i++) if (out[i] != (k == 1 || k == 2 || k == 4 ? fi : sc)[i]) bad++;
+        T(bad == 0); if (bad) { t_out("note  gpu: fade case "); t_num(k); t_out(" wrong bytes "); t_num(bad); t_out("\n"); }
+    }
+    ID3D11DeviceContext_ClearState(C); REL(s.rtv); REL(f.rtv); fade_free();
+    IUnknown_AddRef((IUnknown *)s.t11); T(IUnknown_Release((IUnknown *)s.t11) == 1); REL(s.t11); REL(f.t11);
+}
+
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen(); test_hdr(); test_info(); test_blur(); test_motion(); test_samplers(); test_table(); test_edge();
+    test_sharpen(); test_hdr(); test_info(); test_blur(); test_motion(); test_samplers(); test_table(); test_edge(); test_mblur(); test_fade();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }

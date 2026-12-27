@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.4 (2026-12-27)
+
+- Fix: with Motion Blur on, everything that moved had jagged edges behind the blur, with every upscaler. The game blurs its small picture before the upscale, so the upscaler got pixels that were smeared already and different in every frame. It now gets the picture without blur, and the same blur is drawn on the finished, full-size picture, from the game's own velocity map: camera and object blur, strength and length as before. `CleanMotionBlur = 0` in `KCDDLSS.ini` brings the game's own back.
+- Fix: with Frame Generation on, strips of the scene could flash up above and below the picture while a conversation faded in. The game draws the fade like interface, over a scene that is still bright, and in the black bars the made frame mixed in the scene of the frame before. While a fade covers the screen, frame generation now gets the finished picture.
+- Two camera cuts in two frames are now both seen as cuts.
+
 ## 2.0.3 (2026-12-26)
 
 - Fix: hair flickered at its edge in front of a blurred background, most in conversations and with thin hair (Hans Capon). The game mixes the blur in by depth, but the soft ends of hair have no depth of their own: they were painted over with the blurred background, other strands in every frame, with black specks beside them. Those pixels keep the original picture now, so hair is also fuller. `StableBlur = 0` turns this off too.

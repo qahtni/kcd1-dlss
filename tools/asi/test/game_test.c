@@ -174,6 +174,9 @@ static void t_cuts(void)
         cam_ride(0, dt, 5); { float v = 0; int n; for (n = 0; n < 40; n++) { v += 9.8f * dt; EQ(cam_step(0, 0, -v * dt, dt), 0); } }   /* falling */
         cam_ride(0, dt, 5); g_prev_view[2] = 1; g_prev_view[10] = 0; EQ(cam_step(0.3f, 0, 0, dt), 0); EQ(cam_step(0, 0.5f, 0, dt), 1);     /* a mouse flick; a reverse shot */
         cam_ride(0, dt, 5); g_prev_proj[5] = 1.7f / 1.07f; EQ(cam_step(0, 0, 0, dt), 0); g_prev_proj[5] = 1.1f; EQ(cam_step(0, 0, 0, dt), 1);     /* zoom; another lens */
+        cam_ride(0, dt, 5); EQ(cam_step(0, 1.5f, 0, dt), 1); g_prev_view[2] = 1; g_prev_view[10] = 0; EQ(cam_step(0, 0.5f, 0, dt), 1); g_prev_view[2] = 0; g_prev_view[10] = 1; EQ(cam_step(0, 0, 0, dt), 0);   /* one frame from another camera: both changes are cuts */
+        cam_ride(0, dt, 5); EQ(cam_step(0, 1.5f, 0, dt), 1); g_prev_proj[5] = 1.1f; EQ(cam_step(0, 0, 0, dt), 1); g_prev_proj[5] = 1.7f; EQ(cam_step(0, 0, 0, dt), 0);
+        cam_ride(0, dt, 5); EQ(cam_step(0, 1.5f, 0, dt), 1); EQ(cam_step(15 * dt, 0, 0, dt), 0); EQ(cam_step(15 * dt, 0, 0, dt), 0);       /* a cut to a rider: one cut only */
         cam_ride(0, dt, 5); EQ(cam_step(300, 0, 0, dt), 1);                                                                        /* fast travel */
     }
     memset(g_prev_view, 0, 64); memset(g_prev_proj, 0, 64);

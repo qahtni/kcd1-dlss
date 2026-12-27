@@ -124,7 +124,8 @@ static int fg_hd_find(void)
     return g_hd.Attach && g_hd.State && g_hd.Convert && g_hd.FrameEnd;
 }
 __declspec(dllexport) int KCDDLSS_OwnsSwapChain(void) { return g_cfg.fg && !g_fg_broken && (!g_mac || g_mac_fg) && (fg_file(FG_DLL) || fg_sl_files()); }
-static void fg_tex_free(FgTex *t) { REL(t->rtv); REL(t->t12); REL(t->t11); t->w = t->h = 0; }
+static void fade_free(void);
+static void fg_tex_free(FgTex *t) { fade_free(); REL(t->rtv); REL(t->t12); REL(t->t11); t->w = t->h = 0; }
 static int fg_tex(FgTex *t, UINT w, UINT h, DXGI_FORMAT f)
 {
     D3D11_TEXTURE2D_DESC d; IDXGIResource1 *r1 = NULL; HANDLE sh = NULL; HRESULT hr;
@@ -553,6 +554,52 @@ static void oq_collect(int all)   /* render thread, outside Present: free the qu
     }
     g_oq.n = k;
 }
+/* ---- Fades to black. The game draws the fade (start and end of a conversation, sleeping, travelling) over the finished scene, like the interface. Frame generation
+ * gets the scene without interface and takes every pixel that differs from the finished picture as interface: shown as it is. But where both are black, as in the
+ * bars above and below a conversation, it mixes the scenes of this frame and the last, and the last one had no bars yet, it was only hidden by the fade: strips of
+ * the old scene at full brightness flash up in one made frame (recording of 2026-12-27, 4 of 6 conversations). So while a fade covers the screen, the scene it gets is
+ * the finished picture. Decided on the graphics card from 24x14 places: nearly all of them darker than the scene, or everything black. The interface alone never is. */
+#define FG_FADE_TEST \
+"Texture2D<float4> s : register(t0); Texture2D<float4> f : register(t1);\n" \
+"float m(float3 c) { return max(c.r, max(c.g, c.b)); }\n" \
+"float4 ps(float4 pos : SV_Position) : SV_Target {\n" \
+"  uint w, h; s.GetDimensions(w, h); float n = 0, d = 0, top = 0;\n" \
+"  [loop] for (int y = 0; y < 14; y++) [loop] for (int x = 0; x < 24; x++) {\n" \
+"    int3 p = int3((x + 0.5) * w / 24, (y + 0.5) * h / 14, 0); float a = m(s.Load(p).rgb), b = m(f.Load(p).rgb); top = max(top, b);\n" \
+"    if (a > 0.06) { n++; if (b < a * 0.985 - 0.002) d++; } }\n" \
+"  return top < 0.02 || (n >= 30 && d > n * 0.9) ? 1 : 0;\n" \
+"}\n"
+#define FG_FADE_COPY \
+"Texture2D<float4> f : register(t1); Texture2D<float> k : register(t2);\n" \
+"float4 ps(float4 pos : SV_Position) : SV_Target { if (k.Load(int3(0, 0, 0)) < 0.5) discard; return f.Load(int3(pos.xy, 0)); }\n"
+static ID3D11PixelShader *dof_compile(ID3D11Device *dev, const char *src, UINT len);
+static void dof_state(ID3D11DeviceContext *c, UINT n, ID3D11RenderTargetView *const *rt, UINT w, UINT h, ID3D11BlendState *b, ID3D11PixelShader *ps);
+static struct { ID3D11Device *dev; ID3D11PixelShader *test, *copy; ID3D11Texture2D *k; ID3D11RenderTargetView *krt; ID3D11ShaderResourceView *ksr, *in[2]; ID3D11Texture2D *of[2]; int failed; } g_fade;
+static int g_fade_on = 1;   /* debug console: fgfade 0 | 1 */
+static void fade_free(void) { int i; for (i = 0; i < 2; i++) { REL(g_fade.in[i]); g_fade.of[i] = NULL; } }
+static int fade_init(ID3D11Device *dev)
+{
+    static const char a[] = FG_FADE_TEST, b[] = FG_FADE_COPY; D3D11_TEXTURE2D_DESC d;
+    if (g_fade.dev == dev && (g_fade.copy || g_fade.failed)) return !g_fade.failed;
+    REL(g_fade.test); REL(g_fade.copy); REL(g_fade.krt); REL(g_fade.ksr); REL(g_fade.k); fade_free(); g_fade.dev = dev; g_fade.failed = 1;
+    memset(&d, 0, sizeof d); d.Width = d.Height = d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_R16_FLOAT; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (sharp_init(dev) && SUCCEEDED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &g_fade.k)) && SUCCEEDED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)g_fade.k, NULL, &g_fade.krt))
+        && SUCCEEDED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)g_fade.k, NULL, &g_fade.ksr)) && (g_fade.test = dof_compile(dev, a, sizeof a - 1)) && (g_fade.copy = dof_compile(dev, b, sizeof b - 1))) g_fade.failed = 0;
+    if (g_fade.failed) LOG(log_s("fg: fades to black are not watched, the shader could not be made"));
+    return !g_fade.failed;
+}
+static void fade_pass(ID3D11Device *dev, ID3D11DeviceContext *c, const FgTex *scene, const FgTex *done)   /* done = the finished picture; over a fade it replaces the scene */
+{
+    const FgTex *t[2]; ID3D11ShaderResourceView *sr[3]; static ID3D11ShaderResourceView *const none[3]; static CtxState st; int i; t[0] = scene; t[1] = done;
+    if (!scene->t11 || !scene->rtv || !done->t11 || scene->w != done->w || scene->h != done->h || !fade_init(dev)) return;
+    for (i = 0; i < 2; i++) if (g_fade.of[i] != t[i]->t11 || !g_fade.in[i]) { REL(g_fade.in[i]); g_fade.of[i] = NULL; if (FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)t[i]->t11, NULL, &g_fade.in[i]))) { g_fade.in[i] = NULL; g_fade.failed = 1; return; } g_fade.of[i] = t[i]->t11; }
+    ctx_save(c, &st);
+    dof_state(c, 1, &g_fade.krt, 1, 1, NULL, g_fade.test); sr[0] = g_fade.in[0]; sr[1] = g_fade.in[1]; sr[2] = NULL; ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, sr); ID3D11DeviceContext_Draw(c, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, none);
+    dof_state(c, 1, &scene->rtv, scene->w, scene->h, NULL, g_fade.copy); sr[0] = NULL; sr[2] = g_fade.ksr; ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, sr); ID3D11DeviceContext_Draw(c, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, none);
+    ctx_restore(c, &st);
+}
 static HRESULT fg_present_(UINT sync, UINT flags);
 static HRESULT fg_present(UINT sync, UINT flags)
 {
@@ -579,6 +626,7 @@ static HRESULT fg_present_(UINT sync, UINT flags)
     if (g_fg.t_last.QuadPart && g_fg.freq.QuadPart) g_fg.ms = (float)(t.QuadPart - g_fg.t_last.QuadPart) * 1000.0f / (float)g_fg.freq.QuadPart;
     g_fg.t_last = t; if (!(g_fg.ms > 0.5f)) g_fg.ms = 0.5f; if (g_fg.ms > 200.0f) { g_fg.ms = 200.0f; g_fg.reset = 1; }
     if (!fg_wait_value(g_fg.slot_v[s], 2000)) { g_fg.have = 0; g_fg.reset = 1; return fg_lost(S_OK); }   /* this slot's last list has not run yet: leave its memory alone, skip this frame */
+    if (on && g_fg.have && !g_fg.fg_failed && g_fade_on) fade_pass(g_fg.d11, g_fg.ctx, &g_fg.hud, g_fg.ten ? &g_fg.fin : &g_fg.bb);
     ID3D11DeviceContext4_Signal(g_fg.ctx4, g_fg.f11, ++g_fg.v); ID3D11DeviceContext_Flush(g_fg.ctx);
     ID3D12CommandQueue_Wait(g_fg.q, g_fg.f12, g_fg.v);
     idx = IDXGISwapChain4_GetCurrentBackBufferIndex(g_fg.sc) & 1;
@@ -600,6 +648,9 @@ static HRESULT fg_present_(UINT sync, UINT flags)
         if (!on && g_fg.fgctx) { fg_configure(0, g_fg.id); fg_idle(); fg_ctx_free(); fg_tex_free(&g_fg.hud); fg_tex_free(&g_fg.dep); fg_tex_free(&g_fg.mv); }   /* off in the menu: its memory goes too */
         g_fg.reset = 1;                     /* the next generated frame starts afresh */
     }
+#ifdef KCDDLSS_DEBUG
+    if (g_camtr > 0) LOG(log_s("present "); log_u(g_fg.presents); log_s(" input "); log_i(g_fg.have); log_s(" generated "); log_i(g_fg.gen); log_s(g_fg.gen == 2 ? " (reset)" : ""));
+#endif
     g_fg.have = 0;
     ID3D12GraphicsCommandList_Close(l);
     cl[0] = (ID3D12CommandList *)l; ID3D12CommandQueue_ExecuteCommandLists(g_fg.q, 1, cl);
