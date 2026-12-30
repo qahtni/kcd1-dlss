@@ -3,6 +3,11 @@
  *   the profile gets the output size and the player's anti-aliasing, not ours (M2); an old render size in it is repaired;
  *   the options page has a complete chain of rows in every combination; the menu's values reach the settings and the ini.
  * Cannot test: the real game, DLSS. Run: see ../test.sh. Exit code = failed checks. */
+#define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#include <windows.h>
+static DWORD t_up; static DWORD t_ticks(void) { return GetTickCount() + t_up; }   /* how long the PC has been up */
+#define GetTickCount t_ticks
 #include "../kcd_dlss.c"
 static int t_fail, t_n;
 static void t_out(const char *s) { DWORD n = 0, w; while (s[n]) n++; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s, n, &w, NULL); }
@@ -62,7 +67,48 @@ static void test_window(void)   /* DLSS in a plain window: the window keeps its 
     cv_at("r_Fullscreen")->v = 1; window_follow(); EQ(val("r_NativeWidth"), 0); EQ(val("r_NativeHeight"), 0); EQ(val("r_Width"), Q(dw)); EQ(val("r_Height"), Q(dh));
     cv_at("r_Fullscreen")->v = 0; cv_at("r_Width")->v = 1000; cv_at("r_Height")->v = 600; window_follow(); EQ(val("r_NativeWidth"), 1000); EQ(val("r_Width"), Q(1000));   /* window and size in one Confirm */
     g_dl.disabled = 1; mode_apply(2, "resize"); EQ(val("r_NativeWidth"), 0); EQ(val("r_Width"), 1000); g_dl.disabled = 0;                    /* DLSS fails: the window keeps its size */
-    cv_at("r_Fullscreen")->v = 1; window_follow();
+    /* the window gets another size while DLSS is off, then DLSS comes back: the new size stays */
+    mode_apply(MODE_NATIVE, "menu"); cv_at("r_Width")->v = 1100; cv_at("r_Height")->v = 700; watchdog_fast(); window_follow(); mode_apply(2, "menu"); EQ(val("r_NativeWidth"), 1100); EQ(val("r_NativeHeight"), 700); EQ(val("r_Width"), Q(1100)); EQ(g_true_nw, 1100);
+    /* fullscreen, off, a window, on */
+    cv_at("r_Fullscreen")->v = 1; window_follow(); g_true_nw = (UINT)dw; g_true_nh = (UINT)dh; mode_apply(MODE_NATIVE, "menu"); cv_at("r_Fullscreen")->v = 0; cv_at("r_Width")->v = 900; cv_at("r_Height")->v = 650; window_follow(); mode_apply(2, "menu"); EQ(val("r_NativeWidth"), 900); EQ(val("r_Width"), Q(900));
+    /* the game takes the window's size away: with our render size still set, and with the window size written again */
+    cv_at("r_NativeWidth")->v = cv_at("r_NativeHeight")->v = 0; watchdog_fast(); EQ(val("r_NativeWidth"), 900); EQ(val("r_NativeHeight"), 650); EQ(val("r_Width"), Q(900));
+    cv_at("r_NativeWidth")->v = cv_at("r_NativeHeight")->v = 0; cv_at("r_Width")->v = 900; cv_at("r_Height")->v = 650; watchdog_fast(); EQ(val("r_NativeWidth"), 900); EQ(val("r_NativeHeight"), 650); EQ(val("r_Width"), Q(900));
+    { int k = cv_at("r_NativeWidth")->writes; watchdog_fast(); watchdog_fast(); EQ(cv_at("r_NativeWidth")->writes, k); }
+    cv_at("r_Fullscreen")->v = 1; window_follow(); EQ(val("r_NativeWidth"), 0); watchdog_fast(); EQ(val("r_NativeWidth"), 0);   /* fullscreen: 0 is the game's own and stays */
+}
+/* a PC that has been up for 25 to 50 days: GetTickCount is over 2^31. Has to be the first test: the times in frame_tick start at 0 */
+static void t_stretch(BYTE *r, BYTE draw) { (void)r; (void)draw; }
+static void test_copy_hold(void)   /* BUG-29: no partial scene copies right after the picture got another size */
+{
+    BYTE *r = VirtualAlloc(NULL, 0x30000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); int f, k; Cv *c; T(r != NULL); if (!r) return;
+#define SIZE(a, b) (*(UINT *)(r + R_RENDER_W) = (a), *(UINT *)(r + R_RENDER_H) = (b))
+    boot(2, 0, 1920, 1080, 2); g_bf_on = 1; SIZE(1920, 1080); copy_hold(r, 0); copy_hold(r, 1); for (f = 0; f < 10; f++) copy_hold(r, 0);          /* a game without the setting */
+    c = cv_new("r_RefractionPartialResolves", 2);
+    for (k = 0; k < 2; k++) {   /* down and up again */
+        copy_hold(r, 1); EQ(c->v, 0); SIZE(k ? 1920 : 960, k ? 1080 : 540);                                                             /* off before the game takes the new size */
+        for (f = 0; f < COPY_HOLD; f++) { copy_hold(r, 0); EQ(c->v, 0); } copy_hold(r, 0); EQ(c->v, 2);
+    }
+    { int w = c->writes; for (f = 0; f < 20; f++) copy_hold(r, 0); EQ(c->writes, w); EQ(c->v, 2); }
+    SIZE(1280, 720); copy_hold(r, 0); EQ(c->v, 0); copy_hold(r, 0); copy_hold(r, 1); SIZE(960, 540); for (f = 0; f < COPY_HOLD; f++) { copy_hold(r, 0); EQ(c->v, 0); } copy_hold(r, 0); EQ(c->v, 2);   /* two changes in a row: 2 comes back, not 0 */
+    copy_hold(r, 1); copy_hold(r, 0); c->v = 1; for (f = 0; f < 10; f++) copy_hold(r, 0); EQ(c->v, 1);                                 /* set by the player meanwhile */
+    c->v = 0; { int w = c->writes; copy_hold(r, 1); SIZE(1920, 1080); for (f = 0; f < 10; f++) copy_hold(r, 0); EQ(c->v, 0); EQ(c->writes, w); }   /* off by the player: stays off */
+    {   /* RT_BeginFrame belongs to somebody else: a mode switch stops the copies itself, the stretch lets them go again */
+        BYTE *keep = WH(A_RENDERER); PFN_Stretch s = g_orig_stretch; int up = g_startup_done; c->v = 2; WH(A_RENDERER) = r; SIZE(1920, 1080); g_orig_stretch = t_stretch; g_bf_on = 0; g_cfg.dlss = 0; for (f = 0; f < 10; f++) hook_stretch(r, 1); EQ(c->v, 2);
+        mode_apply(0, "test"); EQ(c->v, 0); SIZE(960, 540); for (f = 0; f < COPY_HOLD; f++) { hook_stretch(r, 1); EQ(c->v, 0); } for (f = 0; f < 3; f++) hook_stretch(r, 1); EQ(c->v, 2);
+        g_late.mn = 1; g_late.run = 1; hook_stretch(r, 0); EQ(g_late.mn, 1); hook_stretch(r, 1); EQ(g_late.mn, 0); EQ(g_late.run, 0);   /* effects the upscaler did not take end with the frame */
+        WH(A_RENDERER) = keep; g_orig_stretch = s; g_bf_on = 1; g_cfg.dlss = 1; g_startup_done = up;
+    }
+#undef SIZE
+    VirtualFree(r, 0, MEM_RELEASE);
+}
+static void test_uptime(void)
+{
+    int dw = 0, dh = 0; desk_size(&dw, &dh, 0); t_up = 0x90000000u - GetTickCount(); T(GetTickCount() >= 0x90000000u);
+    boot(2, 0, dw, dh, 2); g_cv_dlssmode = cv_new("r_DLSSMode", 2); g_dlssmode_last = 2; g_bf_on = g_bf_in = 1; T(g_wh_base != NULL);
+    frame_tick(); cv_at("r_DLSSMode")->v = 4; frame_tick(); EQ(g_cfg.mode, 0);                              /* a choice in the menu is seen */
+    cv_at("r_FullscreenNativeRes")->v = 0; g_mode_ups = 0; watchdog(); EQ(val("r_FullscreenNativeRes"), 1);  /* and so is a value the game puts back */
+    t_up = 0; g_cv_dlssmode = NULL;
 }
 static void test_sizes(void)
 {
@@ -125,6 +171,23 @@ static void *xml_buf(void *s, void **ret, const char *b, SIZE_T n, BYTE r) { (vo
 static void pg(const char *s) { while (*s) page[page_n++] = *s++; page[page_n] = 0; }
 static int num_after(const char *p, const char *key) { const char *q = mem_find(p, 400, key, 0); return q ? str_to_int(q + lstrlenA(key)) : -1; }
 static int has_node(int id) { char b[24], n[12]; int i, j; const char *t = "Node Id=\""; for (i = 0; t[i]; i++) b[i] = t[i]; utoa_w(n, (unsigned)id); for (j = 0; n[j]; j++) b[i++] = n[j]; b[i++] = '"'; b[i] = 0; return mem_find(got, got_n, b, 0) != NULL; }
+/* inputs with more than one edge (the game keeps one of them only: Reset did nothing), and what Reset sets the mode to */
+static int page_doubles(void)
+{
+    const char *a, *b; int n = 0, i;
+    for (a = got; (a = mem_find(a, got_n - (SIZE_T)(a - got), "nodeIn=\"", 0)) != NULL; a += 8) {
+        const char *p = mem_find(a, 200, "portIn=\"", 0), *q; if (!p) return -1;
+        for (b = a + 8; (b = mem_find(b, got_n - (SIZE_T)(b - got), "nodeIn=\"", 0)) != NULL; b += 8) {
+            for (i = 0; i < 90 && a[i] == b[i] && a[i] != ' '; i++) { }
+            if (a[i] != ' ' || b[i] != ' ') continue;
+            q = mem_find(b, 200, "portIn=\"", 0); if (!q) return -1;
+            for (i = 8; p[i] == q[i] && p[i] != '"'; i++) { }
+            if (p[i] == '"' && q[i] == '"') n++;
+        }
+    }
+    return n;
+}
+static int page_reset(void) { const char *p = mem_find(got, got_n, "Node Id=\"1015\"", 0); return p ? num_after(p, "Value=\"") : -1; }
 static int page_rows(int noups, int nv, int fg, int fg34)   /* nodes on the chain between the game's rows 824 and 557; -1: broken */
 {
     static int from[128], to[128]; int n = 0, i, at = 824, steps = 0, bad = 0; const char *e; void *ret = NULL;
@@ -147,9 +210,74 @@ static void test_page(void)
     EQ(page_rows(0, 1, 0, 0), 16);   /* mode 1 + 7, model 1 + 2, sharpening 1 + 4 */
     EQ(page_rows(0, 1, 1, 0), 19);   /* + frame generation 1 + off, 2x */
     EQ(page_rows(0, 1, 1, 1), 21);   /* + 3x, 4x */
+    EQ(page_doubles(), 0); EQ(page_reset(), mode2menu(auto_mode())); T(has_node(1016) && has_node(1018) && has_node(1020) && has_node(1022));
     EQ(page_rows(0, 0, 1, 0), 16);   /* FSR / XeSS through OptiScaler: no model */
     EQ(page_rows(1, 0, 0, 0), 9);    /* no upscaler: the mode row with Unsupported */
     g_no_upscaler = 0;
+#ifndef OLD_CODE   /* it copied the page's start a second time, or ran past its end */
+    {   /* another mod's page: all in one line, or our edge behind another one in the same line */
+        static const char *const nl[3] = { "", "  ", "\n" }; int k; const char *q, *c; int cnt;
+        for (k = 0; k < 3; k++) {
+            page_n = 0; pg("<Graph>"); pg(nl[k]); pg("<Nodes>"); for (i = 0; i < 40; i++) { pg("<Node Id=\"1\" Class=\"Game:Start\" pos=\"0,0,0\" flags=\"0\"><Inputs /></Node>"); pg(nl[k]); }
+            pg("</Nodes>"); pg(nl[k]); pg("<Edges><Edge nodeIn=\"5\" nodeOut=\"6\" portIn=\"A\" portOut=\"B\" enabled=\"1\" />"); pg("<Edge nodeIn=\"557\" nodeOut=\"824\" portIn=\"Call\" portOut=\"OnCall\" enabled=\"1\" />"); pg("<Edge nodeIn=\"7\" nodeOut=\"8\" portIn=\"A\" portOut=\"B\" enabled=\"1\" /></Edges></Graph>");
+            EQ(page_rows(0, 1, 1, 1), 21); EQ(page_doubles(), 0);
+            for (cnt = 0, q = got; (c = mem_find(q, got_n - (SIZE_T)(q - got), "<Nodes>", 0)) != NULL; q = c + 1) cnt++;
+            EQ(cnt, 1); T(mem_find(got, got_n, "nodeIn=\"5\" nodeOut=\"6\"", 0) != NULL); T(mem_find(got, got_n, "nodeIn=\"7\" nodeOut=\"8\"", 0) != NULL); T(mem_find(got, got_n, "nodeIn=\"557\" nodeOut=\"824\"", 0) == NULL);
+        }
+        page_n = 0; pg("<Graph><Nodes>"); for (i = 0; i < 40; i++) pg("<Node Id=\"1\" Class=\"Game:Start\" pos=\"0,0,0\"><Inputs /></Node>"); pg("</Nodes><Edges><Edge nodeIn=\"557\" nodeOut=\"824\" </Edges></Graph>");   /* damaged: the game's own page is loaded */
+        EQ(page_rows(0, 1, 1, 1), -2);
+    }
+#endif
+}
+/* the frame generation's Present when something is missing: an unconverted picture is never used for a made frame, and no picture is not presented */
+static int fp_no(void) { return 0; }
+static HRESULT STDMETHODCALLTYPE fp_err(void) { return E_FAIL; }
+static void fp_end(void) { }
+static int fp_n, fp_fail, fp_ends, fp_sp; static HRESULT STDMETHODCALLTYPE fp_resize(void) { fp_n++; return fp_fail ? E_FAIL : S_OK; } static HRESULT STDMETHODCALLTYPE fp_space(void) { fp_sp++; return S_OK; }
+static HRESULT STDMETHODCALLTYPE fp_show(void) { fp_n += 100; return S_OK; } static void fp_end2(void) { fp_ends++; } static HRESULT STDMETHODCALLTYPE fp_buf(void) { fp_n += 1000; return E_FAIL; }
+/* ENB: the game's second factory is an object of another class that holds the real one */
+static int t_csc_n; static void *t_csc_f;
+static HRESULT STDMETHODCALLTYPE t_csc(IDXGIFactory *f, IUnknown *dev, DXGI_SWAP_CHAIN_DESC *d, IDXGISwapChain **out) { (void)dev; (void)d; (void)out; t_csc_n++; t_csc_f = f; return 0x1234; }
+static void *t_vt_real[40], *t_vt_enb[14 + 32], *t_vt_odd[40];
+static struct { void **vt; void *a; } t_real1 = { t_vt_real, NULL }, t_real2 = { t_vt_real, NULL }, t_odd = { t_vt_odd, NULL }; static struct { void **vt; ULONG_PTR refs; void *in; } t_enb = { t_vt_enb, 1, &t_real2 };
+static HRESULT STDMETHODCALLTYPE t_enb_csc(IDXGIFactory *f, IUnknown *dev, DXGI_SWAP_CHAIN_DESC *d, IDXGISwapChain **out) { IDXGIFactory *in = (IDXGIFactory *)t_enb.in; (void)f; return in->lpVtbl->CreateSwapChain(in, dev, d, out); }
+static HRESULT STDMETHODCALLTYPE t_qi_self(IUnknown *u, REFIID id, void **o) { (void)id; *o = u; return S_OK; }
+static HRESULT STDMETHODCALLTYPE t_qi_enb(IUnknown *u, REFIID id, void **o) { (void)u; (void)id; *o = t_enb.in; return S_OK; }
+static HRESULT STDMETHODCALLTYPE t_csc_odd(IDXGIFactory *f, IUnknown *dev, DXGI_SWAP_CHAIN_DESC *d, IDXGISwapChain **out) { (void)f; (void)dev; (void)d; (void)out; return 0x4321; }
+static ULONG STDMETHODCALLTYPE t_rel(IUnknown *u) { (void)u; return 1; }
+static void *t_give; static HRESULT WINAPI t_cdf1(REFIID id, void **out) { (void)id; *out = t_give; return S_OK; }
+static void test_factories(void)
+{
+    int i, fg = g_cfg.fg; void *o = NULL; IDXGIFactory *f;
+    for (i = 0; i < 40; i++) t_vt_real[i] = t_vt_odd[i] = (void *)t_csc;
+    for (i = 0; i < 46; i++) t_vt_enb[i] = (void *)t_enb_csc;
+    t_vt_real[0] = t_vt_odd[0] = (void *)t_qi_self; t_vt_enb[0] = (void *)t_qi_enb; t_vt_real[2] = t_vt_odd[2] = t_vt_enb[2] = (void *)t_rel; t_vt_odd[10] = (void *)t_csc_odd;
+    g_fac_n = 0; g_real_cdf1 = t_cdf1; g_cfg.fg = 2;
+    t_give = &t_real1; my_CreateDXGIFactory1(NULL, &o); T(t_real1.vt == g_fac[0].vt && t_vt_real[10] == (void *)t_csc);   /* object hooked, dxgi's own table untouched */
+    t_give = &t_enb; my_CreateDXGIFactory1(NULL, &o); T(t_enb.vt == t_vt_enb && t_real2.vt == g_fac[0].vt && g_fac_n == 1);   /* ENB's stays, the real one inside is hooked */
+    f = (IDXGIFactory *)(void *)&t_enb; t_csc_n = 0; T(f->lpVtbl->CreateSwapChain(f, NULL, NULL, NULL) == 0x1234 && t_csc_n == 1 && t_csc_f == &t_real2);   /* the call through ENB passes ours and reaches the real one */
+    t_give = &t_odd; my_CreateDXGIFactory1(NULL, &o); T(t_odd.vt == g_fac[1].vt && g_fac_n == 2);   /* another class without a real one inside is hooked itself */
+    f = (IDXGIFactory *)(void *)&t_odd; T(f->lpVtbl->CreateSwapChain(f, NULL, NULL, NULL) == 0x4321);   /* its own original is called */
+    my_CreateDXGIFactory1(NULL, &o); T(g_fac_n == 2 && t_odd.vt == g_fac[1].vt);   /* the same object twice */
+    t_real2.vt = t_vt_real; g_fac_n = 0; t_give = &t_enb; my_CreateDXGIFactory1(NULL, &o); T(t_enb.vt == t_vt_enb && t_real2.vt == g_fac[0].vt);   /* ENB's comes first */
+    g_cfg.fg = fg; g_fac_n = 0; g_real_cdf1 = NULL;
+}
+static void test_present(void)
+{
+    static void *vt[64]; static void **obj = vt; int i; FgTex bb = g_fg.bb; for (i = 0; i < 64; i++) vt[i] = (void *)fp_err;
+    g_fg.sc = (void *)&obj; g_fg.ten = 1; g_hd.State = (void *)fp_no; g_hd.Convert = (void *)fp_no; g_hd.FrameEnd = (void *)fp_end; g_fg.bb.t12 = (void *)&obj; g_fg.buf[0] = NULL;
+    for (i = 0; i < 9; i++) { g_fg.have = 1; EQ(fg_present(0, 0), 0); EQ(g_fg.have, 0); }
+#ifndef OLD_CODE   /* it jumped to 0 */
+    g_fg.bb.t12 = NULL; g_hd.Convert = NULL; EQ(fg_present(0, 0), 0);
+#endif
+    /* a picture KCDHDR did not convert is not shown, and the next made frame starts afresh */
+    vt[8] = (void *)fp_show; vt[9] = (void *)fp_buf; vt[13] = (void *)fp_resize; vt[38] = (void *)fp_space; g_hd.Convert = (void *)fp_no; g_hd.FrameEnd = (void *)fp_end2; g_fg.bb.t12 = (void *)&obj; g_fg.have = 1; g_fg.reset = 0; fp_n = fp_ends = 0;
+    EQ(fg_present(0, 0), 0); EQ(fp_n, 0); EQ(fp_ends, 1); EQ(g_fg.have, 0); EQ(g_fg.reset, 1);
+    /* the way back to 8 bits fails: no copy into and no Present of the 10-bit buffers, until a later try works */
+    g_fg.ten = 0; g_fg.sdr = 1; fp_fail = 1; fp_n = fp_sp = 0; T(!fg_hd_sdr()); EQ(g_fg.owed, 1); T(!fg_bufs()); EQ(fp_n, 1); EQ(fg_present(0, 0), 0); EQ(fp_n, 2); EQ(fp_sp, 0);
+    fp_fail = 0; EQ(fg_present(0, 0), 0); EQ(g_fg.owed, 0); EQ(fp_sp, 1); EQ(g_fg.sdr, 0); EQ(fp_n, 1003);   /* worked: it goes on to fetch the new buffers */
+    g_fg.sdr = 1; fg_hd_attach(); EQ(fp_sp, 2); EQ(g_fg.sdr, 0); g_fg.sdr = g_fg.owed = 1; fg_hd_attach(); EQ(fp_sp, 2); g_fg.sdr = g_fg.owed = 0;   /* the game's own resize worked before our next try */
+    g_fg.bb = bb; g_fg.sc = NULL; g_fg.ten = 0; g_fg.have = 0; g_hd.State = NULL; g_hd.FrameEnd = NULL;
 }
 /* camera cuts: n frames of steady movement, then one step */
 static float t_view[16], t_projm[16];
@@ -226,7 +354,7 @@ void game_entry(void)
     cv_vt[2] = cv_get; cv_vt[7] = cv_seti; cv_vt[8] = cv_setf; cv_vt[9] = cv_sets; cv_vt[10] = cv_sets; cv_vt[14] = cv_type; con_vt[CON_SLOT_REGISTERINT] = con_reg; con_vt[23] = con_get; con_vt[35] = con_exec;
     g_wh_base = renderer; WH(A_CONSOLE) = (BYTE *)&con_ptr; WH(A_RENDERER) = renderer; WH(A_FN_ATTR_SETI) = (BYTE *)pr_set; WH(A_FN_ATTR_GETI) = (BYTE *)pr_get;
     g_orig_setload = game_load; g_orig_setsave = game_save; g_cfg.prereq = 1; g_cfg.dlss = 1; g_cfg.gifull = 0; g_cfg.menurows = 1;
-    test_sizes(); test_window(); test_menu(); test_page(); t_cuts(); t_ahead(); t_nvapi(); t_voxelgi();
+    test_copy_hold(); test_uptime(); test_factories(); test_present(); test_sizes(); test_window(); test_menu(); test_page(); t_cuts(); t_ahead(); t_nvapi(); t_voxelgi();
     t_out(t_fail ? "FAIL  game test: " : "ok    game test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
     ExitProcess((UINT)t_fail);
 }

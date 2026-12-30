@@ -39,16 +39,13 @@
 
 void *memcpy(void *d, const void *s, size_t n);   /* the plugin around it has them (no C runtime) */
 void *memset(void *d, int c, size_t n);
-static int same(const void *a, const void *b, SIZE_T n) { const BYTE *x = a, *y = b; while (n--) if (*x++ != *y++) return 0; return 1; }
-static int starts(const char *s, const char *p) { while (*p) if (*s++ != *p++) return 0; return 1; }
+static int starts(const char *s, const char *p) { char c; while (*p) { c = *s++; if (c >= 'A' && c <= 'Z') c = (char)(c + 32); if (c != *p++) return 0; } return 1; }   /* p in small letters */
 static int streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 
 /* ---- log lines, handed over to the plugin around this file ---- */
 static char g_line[900]; static DWORD g_len; static CRITICAL_SECTION g_cs;
-static void log_s(const char *s) { while (*s && g_len < sizeof g_line - 2) g_line[g_len++] = *s++; }
-static void log_u(ULONGLONG v) { char t[24]; int i = 0; do { t[i++] = (char)('0' + v % 10); v /= 10; } while (v); while (i && g_len < sizeof g_line - 2) g_line[g_len++] = t[--i]; }
+#include "../kcd_log.h"
 static void log_i(LONGLONG v) { if (v < 0) { log_s("-"); log_u((ULONGLONG)(-v)); } else log_u((ULONGLONG)v); }
-static void log_x(ULONG_PTR v) { char t[16]; int i = 0; do { t[i++] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v); log_s("0x"); while (i && g_len < sizeof g_line - 2) g_line[g_len++] = t[--i]; }
 static void log_f(double v)   /* 3 decimals */
 {
     ULONGLONG ip, fr;
@@ -62,43 +59,9 @@ static void log_f(double v)   /* 3 decimals */
 #define LOG(...) do { EnterCriticalSection(&g_cs); g_len = 0; __VA_ARGS__; g_line[g_len] = 0; water_log(g_line); LeaveCriticalSection(&g_cs); } while (0)
 #define readable(p, n) water_readable(p, n)
 
-/* one free page within reach of a 32-bit jump from 'target' */
-static BYTE *alloc_near(const BYTE *target)
-{
-    SYSTEM_INFO si; MEMORY_BASIC_INFORMATION mbi;
-    ULONG_PTR gran, lo, hi, t = (ULONG_PTR)target, p; BYTE *r; int guard;
-    GetSystemInfo(&si);
-    gran = si.dwAllocationGranularity;
-    lo = t > 0x7ff00000u ? t - 0x7ff00000u : 0;
-    hi = t + 0x7ff00000u;
-    if (lo < (ULONG_PTR)si.lpMinimumApplicationAddress) lo = (ULONG_PTR)si.lpMinimumApplicationAddress;
-    if (hi > (ULONG_PTR)si.lpMaximumApplicationAddress || hi < t) hi = (ULONG_PTR)si.lpMaximumApplicationAddress;
-    for (p = t & ~(gran - 1), guard = 0; p > lo && guard < 200000; guard++) {          /* below */
-        if (!VirtualQuery((void *)p, &mbi, sizeof mbi)) break;
-        if (mbi.State == MEM_FREE) {
-            r = VirtualAlloc((void *)p, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-            if (r) return r;
-            p -= gran;
-        } else {
-            ULONG_PTR ab = (ULONG_PTR)mbi.AllocationBase;
-            p = (ab && ab < p ? ab : p) - gran;
-            p &= ~(gran - 1);
-        }
-    }
-    for (p = (t + gran) & ~(gran - 1), guard = 0; p < hi && guard < 200000; guard++) {  /* above */
-        if (!VirtualQuery((void *)p, &mbi, sizeof mbi)) break;
-        if (mbi.State == MEM_FREE) {
-            r = VirtualAlloc((void *)p, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-            if (r) return r;
-            p += gran;
-        } else {
-            p = ((ULONG_PTR)mbi.BaseAddress + mbi.RegionSize + gran - 1) & ~(gran - 1);
-        }
-    }
-    return NULL;
-}
-
-static void put32(BYTE *p, INT64 v) { p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); p[2] = (BYTE)(v >> 16); p[3] = (BYTE)(v >> 24); }
+#include "../kcd_near.h"   /* the links next to the folder of this file, in each mod */
+#include "../kcd_same.h"
+#include "../kcd_le32.h"
 
 #define VT(obj, off) (*(void **)(*(BYTE **)(obj) + (off)))
 
@@ -220,7 +183,7 @@ static struct {
     PFN_DrawTri drawtri; PFN_GenMips genmips; PFN_CreateRT creatert; void *copyscr_fn;
 } E;
 static PFN_Render g_tramp;
-static int g_hooked, g_a1_ok;
+static int g_hooked, g_a1_ok, g_a1_mine;   /* a1_mine: the gate byte 0xEB there is ours */
 
 static int bind(void)
 {
@@ -228,6 +191,7 @@ static int bind(void)
     IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt); BYTE *r, *cs; int i, ok = 1;
     for (i = 0; i < nt->FileHeader.NumberOfSections; i++) if (same(sec[i].Name, ".text\0\0", 8)) { g_text = g_base + sec[i].VirtualAddress; g_text_len = sec[i].Misc.VirtualSize; }
     if (!g_text) { LOG(log_s("no .text section found")); return 0; }
+    if (!readable(g_text, g_text_len)) { LOG(log_s("the game's code cannot be read completely: refused")); return 0; }
     r = scan1(SIG_RENDER, NSIG(SIG_RENDER), "CWaterRipples::Render");
     if (r && !body_ok(r, SIG_RENDER_MASK, SIG_RENDER_LEN, SIG_RENDER_HASH, "CWaterRipples::Render")) r = NULL;
     cs = scan1(SIG_CREATE_SITE, NSIG(SIG_CREATE_SITE), "DDN creation");
@@ -292,6 +256,11 @@ static int bind(void)
         for (i = 0; i < NDEC(of); i++) ok = ok && of[i] > 0 && of[i] < 0x100000 && !(of[i] & 3);
         if (!ok) { LOG(log_s("an offset read from the code makes no sense: refused")); return 0; }
     }
+    {   /* the addresses of the game's variables come from the code too: inside the DLL and readable, or nothing is done */
+        const void *const da[] = { E.pp_recur, E.pp_ddn, E.pp_bbs, E.pp_rd, E.p_step, E.p_s0, E.p_s1, E.R, E.pp_shpe, E.pp_curpfx, E.utils, (const void *)E.p_async, E.pp_ctx };
+        for (i = 0; i < NDEC(da); i++) if ((const BYTE *)da[i] < g_base || (SIZE_T)((const BYTE *)da[i] - g_base) > nt->OptionalHeader.SizeOfImage - 8 || !readable(da[i], 8)) {
+            LOG(log_s("an address read from the code is outside the game's data: refused")); return 0; }
+    }
     if (*E.p_step != 0.025) { LOG(log_s("gate step constant is not 0.025 s: refused")); return 0; }
     g_a1_ok = E.a1_site[0] == 0x75 && E.a1_site[1] == 0x33;
     if (!g_a1_ok) LOG(log_s("gate jne not in its stock state: mode 2 unavailable"));
@@ -319,21 +288,22 @@ static int hook_install(void)
     jmp[0] = 0xE9; put32(jmp + 1, (INT64)(ULONG_PTR)(page + 32) - (INT64)(ULONG_PTR)(fn + 5)); jmp[5] = 0x90; jmp[6] = 0x90;
     if (!VirtualProtect(fn, 7, PAGE_EXECUTE_READWRITE, &old)) { g_tramp = NULL; LOG(log_s("hook: cannot write: nothing changed")); return 0; }
     if (!((ULONG_PTR)fn & 1)) {   /* a thread arriving meanwhile spins on "jmp $" instead of running half-written code */
-        *(volatile WORD *)fn = 0xFEEB; FlushInstructionCache(GetCurrentProcess(), fn, 7);
+        if (InterlockedCompareExchange16((volatile SHORT *)(void *)fn, (SHORT)0xFEEB, (SHORT)0x8B48) != (SHORT)0x8B48) { g_tramp = NULL; LOG(log_s("hook: another plugin was faster: nothing changed")); return 0; }
+        FlushInstructionCache(GetCurrentProcess(), fn, 7);
         memcpy(fn + 2, jmp + 2, 5); FlushInstructionCache(GetCurrentProcess(), fn, 7);
         *(volatile WORD *)fn = (WORD)(jmp[0] | (jmp[1] << 8));
     } else memcpy(fn, jmp, 7);
-    VirtualProtect(fn, 7, old, &tmp); FlushInstructionCache(GetCurrentProcess(), fn, 7);
+    FlushInstructionCache(GetCurrentProcess(), fn, 7);   /* the page stays writable: another mod that patches it at this moment would crash if it were locked again under its hands */
     LOG(log_s("hook installed at WHGame.dll+"); log_x((ULONG_PTR)(fn - g_base)); log_s(", stub page "); log_x((ULONG_PTR)page));
     return 1;
 }
 static int a1_write(BYTE v)
 {
-    DWORD old, tmp;
+    DWORD old;
     if (!g_a1_ok || (E.a1_site[0] != 0x75 && E.a1_site[0] != 0xEB) || E.a1_site[1] != 0x33) return 0;
-    if (E.a1_site[0] == v) return 1;
+    if (E.a1_site[0] == v) { if (v == 0x75) g_a1_mine = 0; return 1; }
     if (!VirtualProtect(E.a1_site, 1, PAGE_EXECUTE_READWRITE, &old)) return 0;
-    *(volatile BYTE *)E.a1_site = v; VirtualProtect(E.a1_site, 1, old, &tmp); FlushInstructionCache(GetCurrentProcess(), E.a1_site, 2);
+    *(volatile BYTE *)E.a1_site = v; g_a1_mine = v == 0xEB; FlushInstructionCache(GetCurrentProcess(), E.a1_site, 2);
     return 1;
 }
 
@@ -677,7 +647,7 @@ static void mode_set(int m)
     if (!g_hooked) { LOG(log_s("mode: hook not installed, nothing changed")); return; }
     if (m < 0 || m > 2) { LOG(log_s("mode: 0, 1 or 2")); return; }
     if (m == 2 && !g_a1_ok) { LOG(log_s("mode 2: gate byte not in its stock state, refused")); return; }
-    if (m != 2 && !a1_write(0x75) && g_a1_ok) LOG(log_s("mode: could not restore the gate byte"));
+    if (m != 2 && g_a1_mine && !a1_write(0x75)) { LOG(log_s("mode: could not restore the gate byte, mode unchanged")); return; }
     InterlockedExchange(&g_mode, m);
     if (m == 2 && !a1_write(0xEB)) { InterlockedExchange(&g_mode, 0); LOG(log_s("mode 2: could not write the gate byte, back to mode 0")); return; }
     LOG(log_s("mode "); log_i(m); log_s(m == 0 ? ": stock (hook counts only)" : m == 1 ? ": blend (patch B)" : ": test A1, simulation steps every frame (ripples run faster)"));
@@ -687,9 +657,9 @@ void water_command(char *p)
     if (!g_hooked) return;
     while (*p == ' ' || *p == '\t') p++;
     if (!*p || *p == '#' || *p == ';' || *p == '[') return;
-    if (starts(p, "mode")) { p += 4; while (*p == ' ' || *p == '=') p++; mode_set(*p >= '0' && *p <= '9' ? *p - '0' : -1); }
+    if (starts(p, "mode")) { p += 4; while (*p == ' ' || *p == '\t' || *p == '=') p++; mode_set(*p >= '0' && *p <= '9' && !(p[1] >= '0' && p[1] <= '9') ? *p - '0' : -1); }
     else if (starts(p, "stats")) stats_log();
-    else if (starts(p, "step")) { int v = 0; p += 4; while (*p == ' ' || *p == '=') p++; while (*p >= '0' && *p <= '9' && v < 100000) v = v * 10 + (*p++ - '0');
+    else if (starts(p, "step")) { int v = 0; p += 4; while (*p == ' ' || *p == '\t' || *p == '=') p++; while (*p >= '0' && *p <= '9' && v < 100000) v = v * 10 + (*p++ - '0');
         v = v <= 25 ? 0 : v > 1000 ? 1000 : v; InterlockedExchange(&g_step_ms, v);
         LOG(log_s("step: "); if (v) { log_s("TEST, the simulation steps every "); log_i(v); log_s(" ms (ripples run slower)"); } else log_s("stock (25 ms)")); }
     else if (starts(p, "vblend")) { if (g_mode != 1) LOG(log_s("vblend: only in mode 1")); else { InterlockedOr(&g_verify, 4); LOG(log_s("vblend: armed (next blend with alpha 0.25..0.75)")); } }
@@ -711,7 +681,8 @@ int water_claim(void)
 }
 int water_start(BYTE *whgame)
 {
-    int i;
+    int i; HMODULE pin;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void *)whgame, &pin)) return 0;   /* the DLL must stay while we work in it */
     /* The plugin of 1.1.0 knows no claim and hooks from its own thread. The loader may start it a moment after this one: wait until all
      * plugins are in. A second at the start of the game costs nothing, there are no ripples yet. */
     for (i = 0; i < 10 && !GetModuleHandleW(L"KCDWater.asi"); i++) Sleep(100);

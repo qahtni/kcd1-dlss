@@ -42,6 +42,12 @@ static const char MENU_NODES_A[] =
     "    </Node>\r\n"
     "    <Node Id=\"990\" Class=\"UI:Functions:MainMenu:GetChoice\" pos=\"760,5630,0\" flags=\"0\">\r\n"
     "      <Inputs instanceID=\"-1\" id=\"SW_DLSS\" containerIndex=\"0\" />\r\n"
+    "    </Node>\r\n"
+    "    <Node Id=\"1015\" Class=\"Debug:ConsoleVariable\" pos=\"1510,1470,0\" flags=\"0\">\r\n"
+    "      <Inputs CVar=\"r_DLSSMode\" Value=\"4\" />\r\n"
+    "    </Node>\r\n"
+    "    <Node Id=\"1016\" Class=\"UI:Functions:MainMenu:SetChoice\" pos=\"1990,1470,0\" flags=\"0\">\r\n"
+    "      <Inputs instanceID=\"-1\" id=\"SW_DLSS\" containerIndex=\"0\" choiceId=\"0\" />\r\n"
     "    </Node>\r\n";
 static const char MENU_NODE_UNSUPP_MODE[] =
     "    <Node Id=\"987\" Class=\"UI:Functions:MainMenu:AddChoiceOption\" pos=\"1060,-970,0\" flags=\"0\">\r\n"
@@ -65,12 +71,20 @@ static const char MENU_NODES_MODEL[] =
     "    </Node>\r\n"
     "    <Node Id=\"997\" Class=\"UI:Functions:MainMenu:GetChoice\" pos=\"760,5700,0\" flags=\"0\">\r\n"
     "      <Inputs instanceID=\"-1\" id=\"SW_DLSSPRESET\" containerIndex=\"0\" />\r\n"
+    "    </Node>\r\n"
+    "    <Node Id=\"1017\" Class=\"Debug:ConsoleVariable\" pos=\"1510,1540,0\" flags=\"0\">\r\n"
+    "      <Inputs CVar=\"r_DLSSPreset\" Value=\"0\" />\r\n"
+    "    </Node>\r\n"
+    "    <Node Id=\"1018\" Class=\"UI:Functions:MainMenu:SetChoice\" pos=\"1990,1540,0\" flags=\"0\">\r\n"
+    "      <Inputs instanceID=\"-1\" id=\"SW_DLSSPRESET\" containerIndex=\"0\" choiceId=\"0\" />\r\n"
     "    </Node>\r\n";
 static const char MENU_EDGES_IO[] =
     "    <Edge nodeIn=\"988\" nodeOut=\"146\" portIn=\"Get\" portOut=\"OnCall\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"989\" nodeOut=\"988\" portIn=\"Call\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"989\" nodeOut=\"988\" portIn=\"choiceId\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
-    "    <Edge nodeIn=\"988\" nodeOut=\"732\" portIn=\"Set\" portOut=\"onEvent\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1015\" nodeOut=\"732\" portIn=\"Set\" portOut=\"onEvent\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1016\" nodeOut=\"1015\" portIn=\"Call\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1016\" nodeOut=\"1015\" portIn=\"choiceId\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"990\" nodeOut=\"785\" portIn=\"Call\" portOut=\"out\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"988\" nodeOut=\"990\" portIn=\"Set\" portOut=\"OnCall\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"988\" nodeOut=\"990\" portIn=\"Value\" portOut=\"ReturnVal\" enabled=\"1\" />\r\n";
@@ -78,7 +92,9 @@ static const char MENU_EDGES_MODEL[] =
     "    <Edge nodeIn=\"995\" nodeOut=\"146\" portIn=\"Get\" portOut=\"OnCall\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"996\" nodeOut=\"995\" portIn=\"Call\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"996\" nodeOut=\"995\" portIn=\"choiceId\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
-    "    <Edge nodeIn=\"995\" nodeOut=\"732\" portIn=\"Set\" portOut=\"onEvent\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1017\" nodeOut=\"732\" portIn=\"Set\" portOut=\"onEvent\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1018\" nodeOut=\"1017\" portIn=\"Call\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1018\" nodeOut=\"1017\" portIn=\"choiceId\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"997\" nodeOut=\"785\" portIn=\"Call\" portOut=\"out\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"995\" nodeOut=\"997\" portIn=\"Set\" portOut=\"OnCall\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"995\" nodeOut=\"997\" portIn=\"Value\" portOut=\"ReturnVal\" enabled=\"1\" />\r\n";
@@ -100,6 +116,12 @@ static const char MENU_NODES_FG[] =
     "    </Node>\r\n"
     "    <Node Id=\"1004\" Class=\"UI:Functions:MainMenu:GetChoice\" pos=\"760,5770,0\" flags=\"0\">\r\n"
     "      <Inputs instanceID=\"-1\" id=\"SW_DLSSFG\" containerIndex=\"0\" />\r\n"
+    "    </Node>\r\n"
+    "    <Node Id=\"1019\" Class=\"Debug:ConsoleVariable\" pos=\"1510,1610,0\" flags=\"0\">\r\n"
+    "      <Inputs CVar=\"r_DLSSFrameGen\" Value=\"0\" />\r\n"
+    "    </Node>\r\n"
+    "    <Node Id=\"1020\" Class=\"UI:Functions:MainMenu:SetChoice\" pos=\"1990,1610,0\" flags=\"0\">\r\n"
+    "      <Inputs instanceID=\"-1\" id=\"SW_DLSSFG\" containerIndex=\"0\" choiceId=\"0\" />\r\n"
     "    </Node>\r\n";
 static const char MENU_NODES_FG34[] =
     "    <Node Id=\"1005\" Class=\"UI:Functions:MainMenu:AddChoiceOption\" pos=\"160,-830,0\" flags=\"0\">\r\n"
@@ -112,7 +134,9 @@ static const char MENU_EDGES_FG[] =
     "    <Edge nodeIn=\"1002\" nodeOut=\"146\" portIn=\"Get\" portOut=\"OnCall\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1003\" nodeOut=\"1002\" portIn=\"Call\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1003\" nodeOut=\"1002\" portIn=\"choiceId\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
-    "    <Edge nodeIn=\"1002\" nodeOut=\"732\" portIn=\"Set\" portOut=\"onEvent\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1019\" nodeOut=\"732\" portIn=\"Set\" portOut=\"onEvent\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1020\" nodeOut=\"1019\" portIn=\"Call\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1020\" nodeOut=\"1019\" portIn=\"choiceId\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1004\" nodeOut=\"785\" portIn=\"Call\" portOut=\"out\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1002\" nodeOut=\"1004\" portIn=\"Set\" portOut=\"OnCall\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1002\" nodeOut=\"1004\" portIn=\"Value\" portOut=\"ReturnVal\" enabled=\"1\" />\r\n";
@@ -140,12 +164,20 @@ static const char MENU_NODES_SHARP[] =
     "    </Node>\r\n"
     "    <Node Id=\"1014\" Class=\"UI:Functions:MainMenu:GetChoice\" pos=\"760,5840,0\" flags=\"0\">\r\n"
     "      <Inputs instanceID=\"-1\" id=\"SW_DLSSSHARP\" containerIndex=\"0\" />\r\n"
+    "    </Node>\r\n"
+    "    <Node Id=\"1021\" Class=\"Debug:ConsoleVariable\" pos=\"1510,1680,0\" flags=\"0\">\r\n"
+    "      <Inputs CVar=\"r_DLSSSharpness\" Value=\"0\" />\r\n"
+    "    </Node>\r\n"
+    "    <Node Id=\"1022\" Class=\"UI:Functions:MainMenu:SetChoice\" pos=\"1990,1680,0\" flags=\"0\">\r\n"
+    "      <Inputs instanceID=\"-1\" id=\"SW_DLSSSHARP\" containerIndex=\"0\" choiceId=\"0\" />\r\n"
     "    </Node>\r\n";
 static const char MENU_EDGES_SHARP[] =
     "    <Edge nodeIn=\"1012\" nodeOut=\"146\" portIn=\"Get\" portOut=\"OnCall\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1013\" nodeOut=\"1012\" portIn=\"Call\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1013\" nodeOut=\"1012\" portIn=\"choiceId\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
-    "    <Edge nodeIn=\"1012\" nodeOut=\"732\" portIn=\"Set\" portOut=\"onEvent\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1021\" nodeOut=\"732\" portIn=\"Set\" portOut=\"onEvent\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1022\" nodeOut=\"1021\" portIn=\"Call\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
+    "    <Edge nodeIn=\"1022\" nodeOut=\"1021\" portIn=\"choiceId\" portOut=\"CurValue\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1014\" nodeOut=\"785\" portIn=\"Call\" portOut=\"out\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1012\" nodeOut=\"1014\" portIn=\"Set\" portOut=\"OnCall\" enabled=\"1\" />\r\n"
     "    <Edge nodeIn=\"1012\" nodeOut=\"1014\" portIn=\"Value\" portOut=\"ReturnVal\" enabled=\"1\" />\r\n";

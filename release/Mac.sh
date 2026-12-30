@@ -28,12 +28,16 @@ bin_dir() {  # the folder in Bin that holds KingdomCome.exe; the known names fir
   for d in "$1"/[Bb]in/Win64MasterMasterEpicPGO "$1"/[Bb]in/Win64 "$1"/[Bb]in/*; do [ -f "$d/$EXE" ] && { echo "$d"; return 0; }; done
   return 1
 }
+is_kcd2() {  # Kingdom Come: Deliverance II has the same folders and the same KingdomCome.exe
+  case $(basename "$1" | tr '[:upper:]' '[:lower:]') in *deliverance2|*"deliverance 2"|*"deliverance ii"|*deliveranceii) return 0;; esac
+  [ -d "$1/Data/Levels/trosecko" ] || [ -d "$1/data/levels/trosecko" ]
+}
 games() {  # bottle <tab> game folder
   local b e
   for b in "$CXBOTTLES"/*/; do
     [ -d "${b}drive_c" ] || continue
     find "${b}drive_c" -maxdepth 8 -type f -ipath "*/bin/*/$EXE" 2>/dev/null | sed 's|/[Bb]in/[^/]*/[^/]*$||' | sort -u | while IFS= read -r e; do
-      bin_dir "$e" >/dev/null && printf '%s\t%s\n' "$(basename "$b")" "$e"; done
+      bin_dir "$e" >/dev/null && ! is_kcd2 "$e" && printf '%s\t%s\n' "$(basename "$b")" "$e"; done
   done
 }
 conf_get() {  # value of KEY in [EnvironmentVariables], "-" when there is none
@@ -60,6 +64,7 @@ WINE="$CXAPP/Contents/SharedSupport/CrossOver/bin/wine"
 BOTTLE=${1:-}; G=${2:-}
 if [ -n "$G" ]; then
   G=${G%/}; bin_dir "$G" >/dev/null || die "There is no $EXE in $G/Bin."
+  is_kcd2 "$G" && die "$G is Kingdom Come: Deliverance II. This mod is for the first game."
 else
   L=$(games); [ -n "$BOTTLE" ] && L=$(printf '%s\n' "$L" | awk -F'\t' -v b="$BOTTLE" '$1 == b')
   [ -n "$L" ] || die "Kingdom Come: Deliverance was not found in ${BOTTLE:+the bottle \"$BOTTLE\" of }CrossOver.
@@ -79,13 +84,14 @@ pgrep -x wineserver >/dev/null && die "A CrossOver bottle is still running. Quit
 wait a few seconds and run this again."
 
 if [ "$MODE" = uninstall ]; then
-  for f in KCDDLSS.asi KCDDLSS.ini KCDDLSS.log KCDDLSS.prev.log KCDDLSS-menu.xml KCDDLSS.cmd; do [ -e "$B/$f" ] && rm -f "$B/$f" && echo "Deleted: $f"; done
+  for f in KCDDLSS.asi KCDDLSS.ini KCDDLSS.log KCDDLSS.prev.log KCDDLSS-menu.xml KCDDLSS.cmd; do [ -e "$B/$f" ] || continue; rm -f "$B/$f" || die "Could not delete $BN/$f (no permission?)."; echo "Deleted: $f"; done
   KEEP=
-  for f in "$B"/*.asi; do [ -e "$f" ] && KEEP="$BN still has another plugin ($(basename "$f"))"; done
+  f=$({ find -L "$B" -maxdepth 1 -iname '*.asi'; find -L "$B/scripts" "$B/plugins" "$B/update" -iname '*.asi'; } 2>/dev/null | head -n 1)   # the loader also looks in every folder inside those three
+  [ -n "$f" ] && KEEP="$BN still has another plugin ($(basename "$f"))"
   if [ -f "$B/version.dll" ] && [ "$(sha "$B/version.dll")" != "$UAL_SHA" ]; then KEEP="$BN/version.dll is not from this mod"; fi
   if [ -n "$KEEP" ]; then echo "Loader kept: $KEEP."
   else
-    [ -f "$B/version.dll" ] && rm -f "$B/version.dll" && echo "Deleted: version.dll"
+    if [ -f "$B/version.dll" ]; then rm -f "$B/version.dll" || die "Could not delete $BN/version.dll (no permission?)."; echo "Deleted: version.dll"; fi
     if grep -q '^override=new$' "$STATE" 2>/dev/null; then "$WINE" --bottle "$BOTTLE" reg delete "$KEY" /v version /f >/dev/null 2>&1 && echo "Registry line removed."; fi
   fi
   if [ -f "$STATE" ]; then
@@ -134,7 +140,8 @@ esac
 cat <<'EOF'
 
 Done. Start the game from Steam in the bottle as usual.
-- The mod starts in Performance. To change it: Settings > Advanced Graphics Settings > DLSS / Upscaling.
+- The mod picks a mode for your screen at the first start. To change it: Settings > Advanced Graphics Settings >
+  DLSS / Upscaling. On a MacBook Air, Performance gives more frames.
 - The game picks "Low" by itself on a Mac: look at Settings > Graphics Settings > Overall image quality.
 - For the full Retina resolution switch on "High Resolution Mode" for the bottle in CrossOver.
 EOF

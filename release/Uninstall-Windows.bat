@@ -18,26 +18,28 @@ set "UAL_SIZE=@UAL_SIZE@"
 set "SELF=%~dp0"
 set "SELF=%SELF:~0,-1%"
 set "ARG=%~1"
+rem the copy in a game folder is for that folder only, never for another copy of the game
+if not defined ARG if /i "%~nx0"=="KCDDLSS-Uninstall.bat" set "ARG=%SELF%"
 echo DLSS for Kingdom Come: Deliverance @VERSION@ - uninstall
 call :findgame
 if not defined GAME goto :nogame
 echo Game folder: "%GAME%"
 tasklist /fi "imagename eq KingdomCome.exe" 2>nul | find /i "KingdomCome.exe" >nul && goto :running
 
-del /q "%B%\KCDDLSS.asi" "%B%\KCDDLSS.ini" "%B%\KCDDLSS.log" "%B%\KCDDLSS.cmd" "%B%\KCDDLSS_*.ppm" 2>nul
+del /f /q "%B%\KCDDLSS.asi" "%B%\KCDDLSS.ini" "%B%\KCDDLSS.log" "%B%\KCDDLSS.prev.log" "%B%\KCDDLSS.cmd" "%B%\KCDDLSS_*.ppm" 2>nul
 if exist "%B%\KCDDLSS.asi" (set "ERR=Could not delete %BN%\KCDDLSS.asi. Try right-click, Run as administrator." & goto :fail)
 echo Mod: %BN%\KCDDLSS.asi and its settings removed.
 rem The libraries: only copies that a version of this mod installed (either download), recognised by their size.
-set "HADOPTI="
+set "HADOPTI=" & set "LEFT="
 if exist "%B%\OptiScaler.dll" set "HADOPTI=1"
 for %%F in (@KNOWN_SIZES@) do for /f "tokens=1,2 delims=:" %%X in ("%%F") do call :knowndel "%%X" %%Y
-if not exist "%B%\nvngx_dlss.dll" del /q "%B%\NVIDIA-DLSS-LICENSE.txt" 2>nul
-if exist "%B%\KCDDLSS-Licenses" rmdir /s /q "%B%\KCDDLSS-Licenses"
+if not exist "%B%\nvngx_dlss.dll" del /f /q "%B%\NVIDIA-DLSS-LICENSE.txt" 2>nul
+call :owndir KCDDLSS-Licenses AMD-FidelityFX-LICENSE.txt NVIDIA-Reflex-LICENSE.txt NVIDIA-RTX-SDKs-LICENSE.txt NVIDIA-Streamline-3rd-party.txt NVIDIA-Streamline-LICENSE.txt
 if not defined HADOPTI goto :optidone
 if exist "%B%\OptiScaler.dll" goto :optidone
-for %%F in (OptiScaler.ini OptiScaler.log libxess.dll libxess_dx11.dll libxell.dll amd_fidelityfx_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_vk.dll) do del /q "%B%\%%F" 2>nul
-if exist "%B%\OptiScaler-Licenses" rmdir /s /q "%B%\OptiScaler-Licenses"
-if exist "%B%\D3D12_Optiscaler" rmdir /s /q "%B%\D3D12_Optiscaler"
+for %%F in (OptiScaler.ini OptiScaler.log libxess.dll libxess_dx11.dll libxell.dll amd_fidelityfx_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_vk.dll) do del /f /q "%B%\%%F" 2>nul
+call :owndir OptiScaler-Licenses DirectX_LICENSE.txt FidelityFX_v1_LICENSE.md FidelityFX_v2_LICENSE.md OptiScaler-LICENSE.txt XeSS_LICENSE.txt
+call :owndir D3D12_Optiscaler D3D12Core.dll
 echo OptiScaler: its files removed from %BN%.
 :optidone
 echo Libraries: DLSS and frame generation files of this mod removed from %BN%.
@@ -48,31 +50,34 @@ if exist "%GAME%\Mods\mod_order.txt" (findstr /i /x "KCDDLSS" "%GAME%\Mods\mod_o
 if exist "%B%\KCDGrassFix.asi.off" if not exist "%B%\KCDGrassFix.asi" ren "%B%\KCDGrassFix.asi.off" "KCDGrassFix.asi" && echo Grass: standalone 30 FPS Grass Fix restored ^(KCDGrassFix.asi^).
 if exist "%B%\KCDWater.asi.off" if not exist "%B%\KCDWater.asi" ren "%B%\KCDWater.asi.off" "KCDWater.asi" && echo Water: separate water plugin restored ^(KCDWater.asi^).
 set "CUR2="
-if exist "%B%\dinput8.dll" call :size "%B%\dinput8.dll" CUR2
+if exist "%B%\dinput8.dll" for %%Z in ("%B%\dinput8.dll") do set "CUR2=%%~zZ"
 set "OTHER2="
 if exist "%B%\*.asi" set "OTHER2=1"
-if "%CUR2%"=="%UAL_SIZE%" if not defined OTHER2 del /q "%B%\dinput8.dll" 2>nul & echo Loader: %BN%\dinput8.dll removed.
+rem the loader also looks in every folder inside these three
+for %%D in (scripts plugins update) do dir /s /b /a-d "%B%\%%D\*.asi" >nul 2>nul && set "OTHER2=1"
+if "%CUR2%"=="%UAL_SIZE%" if not defined OTHER2 (del /f /q "%B%\dinput8.dll" 2>nul & if exist "%B%\dinput8.dll" (set "LEFT=dinput8.dll") else echo Loader: "%BN%\dinput8.dll" removed.)
 if not exist "%B%\version.dll" (echo Loader: no version.dll there.& goto :done)
-call :size "%B%\version.dll" CUR
-if not "%CUR%"=="%UAL_SIZE%" (echo Loader: %BN%\version.dll is not the file this mod installs. Left alone.& goto :done)
+for %%Z in ("%B%\version.dll") do set "CUR=%%~zZ"
+if not "%CUR%"=="%UAL_SIZE%" (echo Loader: "%BN%\version.dll" is not the file this mod installs. Left alone.& goto :done)
 set "OTHER="
 rem "if exist" with a wildcard also works under Wine's cmd (the for form did not expand there)
 if exist "%B%\*.asi" set "OTHER=1"
-if exist "%B%\scripts\*.asi" set "OTHER=1"
-if exist "%B%\plugins\*.asi" set "OTHER=1"
-if defined OTHER (echo Loader: another .asi plugin is still in %BN%. version.dll left in place for it.& goto :done)
-del /q "%B%\version.dll" "%B%\Ultimate-ASI-Loader-LICENSE.txt" 2>nul
-echo Loader: %BN%\version.dll removed.
+rem the loader also looks in every folder inside these three
+for %%D in (scripts plugins update) do dir /s /b /a-d "%B%\%%D\*.asi" >nul 2>nul && set "OTHER=1"
+if defined OTHER (echo Loader: another .asi plugin is still in "%BN%". version.dll left in place for it.& goto :done)
+del /f /q "%B%\version.dll" "%B%\Ultimate-ASI-Loader-LICENSE.txt" 2>nul
+if exist "%B%\version.dll" (set "LEFT=version.dll") else echo Loader: %BN%\version.dll removed.
 
 :done
+if defined LEFT (set "ERR=Could not delete %BN%\%LEFT%: another program is using it, or there is no permission. Close it, or try right-click, Run as administrator. Then run this file again." & goto :fail)
 echo.
 echo Done. The game renders as before.
 echo If the picture has no anti-aliasing now ^(versions up to 1.1.1 could leave it off^): Settings, Graphics, Antialiasing.
-del /q "%GAME%\KCDDLSS-Report.bat" "%GAME%\KCDDLSS-README.txt" 2>nul
+del /f /q "%GAME%\KCDDLSS-Report.bat" "%GAME%\KCDDLSS-README.txt" 2>nul
 echo.
 pause
 if /i "%SELF%"=="%GAME%" goto :delself
-del /q "%GAME%\KCDDLSS-Uninstall.bat" 2>nul
+del /f /q "%GAME%\KCDDLSS-Uninstall.bat" 2>nul
 exit /b 0
 :delself
 (goto) 2>nul & del /q "%~f0"
@@ -91,68 +96,26 @@ echo.
 pause
 exit /b 1
 
-:size
-set "%~2=%~z1"
-exit /b
-:knowndel
-if not exist "%B%\%~1" exit /b
-call :size "%B%\%~1" CUR
-if "%CUR%"=="%~2" del /q "%B%\%~1" 2>nul
+rem FOLDER FILE...: our own files in it, then the folder if it is empty. When the folder is a link, only the link goes.
+:owndir
+if not exist "%B%\%~1\" exit /b
+set "AT="
+for %%Z in ("%B%\%~1") do set "AT=%%~aZ"
+if defined AT if not "%AT%"=="%AT:l=%" (rmdir "%B%\%~1" >nul 2>nul & exit /b)
+for %%F in (%*) do if not exist "%B%\%~1\%%F\" del /f /q "%B%\%~1\%%F" >nul 2>nul
+rmdir "%B%\%~1" >nul 2>nul
+if exist "%B%\%~1\" echo   "%BN%\%~1" has other files in it. Left there.
 exit /b
 
+:knowndel
+if not exist "%B%\%~1" exit /b
+for %%Z in ("%B%\%~1") do set "CUR=%%~zZ"
+if not "%CUR%"=="%~2" exit /b
+del /f /q "%B%\%~1" 2>nul
+if exist "%B%\%~1" set "LEFT=%~1"
+exit /b
+
+rem Paths go to the subroutines in variables (T, L), not as arguments: "call" expands a second time and would eat a % in a folder name.
 rem Game folder search: around this file, the dragged folder, then what Steam, GOG and Epic have written down themselves.
 rem Sets GAME and B, the folder in Bin that holds KingdomCome.exe (its name differs: Win64, on Epic Win64MasterMasterEpicPGO).
-:findgame
-set "GAME=" & set "B="
-call :trydir "%SELF%\..\.."
-if defined GAME exit /b
-call :trydir "%SELF%"
-if defined ARG for %%S in ("" "\.." "\..\.." "\..\..\..") do call :trydir "%ARG%%%~S"
-if defined GAME exit /b
-set "STEAM="
-for /f "tokens=2,*" %%A in ('reg query "HKCU\Software\Valve\Steam" /v SteamPath 2^>nul ^| find /i "SteamPath"') do set "STEAM=%%B"
-if not defined STEAM set "STEAM=%ProgramFiles(x86)%\Steam"
-set "STEAM=%STEAM:/=\%"
-call :trylib "%STEAM%"
-rem Steam writes this file in UTF-8: without the code page a library in a folder with letters like u-umlaut is not found.
-set "CP="
-for /f "tokens=2 delims=:." %%C in ('chcp') do set "CP=%%C"
-chcp 65001 >nul 2>nul
-if exist "%STEAM%\steamapps\libraryfolders.vdf" for /f usebackq^ tokens^=2^,4^ delims^=^" %%A in ("%STEAM%\steamapps\libraryfolders.vdf") do if /i "%%A"=="path" call :trylib "%%B"
-if defined CP chcp %CP% >nul 2>nul
-if defined GAME exit /b
-rem GOG: the folder of every installed game is in the registry
-for %%K in ("HKLM\SOFTWARE\WOW6432Node\GOG.com\Games" "HKLM\SOFTWARE\GOG.com\Games") do for /f "tokens=2,*" %%A in ('reg query %%K /s /v path 2^>nul ^| find "REG_SZ"') do call :trydir "%%B"
-if defined GAME exit /b
-rem Epic: one text file per installed game, with a line  "InstallLocation": "D:\\Games\\KingdomComeDeliverance",
-if defined CP chcp 65001 >nul 2>nul
-for %%F in ("%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item") do for /f "tokens=2,3 delims=:" %%A in ('findstr /i "InstallLocation" "%%~fF" 2^>nul') do (set "L=%%A:%%B" & call :tryepic)
-if defined CP chcp %CP% >nul 2>nul
-if defined GAME exit /b
-call :trydir "%ProgramFiles(x86)%\GOG Galaxy\Games\Kingdom Come Deliverance"
-call :trydir "%ProgramFiles%\Epic Games\KingdomComeDeliverance"
-exit /b
-:trylib
-if defined GAME exit /b
-set "L=%~1"
-set "L=%L:\\=\%"
-call :trydir "%L%\steamapps\common\KingdomComeDeliverance"
-exit /b
-:tryepic
-set "L=%L:"=%"
-set "L=%L:,=%"
-for /f "tokens=*" %%P in ("%L%") do set "L=%%P"
-set "L=%L:\\=\%"
-call :trydir "%L%"
-exit /b
-rem Any folder in Bin with KingdomCome.exe counts. With more than one the known names win: Epic's (some players have a
-rem copy of it named Win64, but Epic starts its own), then Win64 (the others are backups such as "Win64 - Copy").
-:trydir
-if defined GAME exit /b
-if exist "%~1\Bin\Win64MasterMasterEpicPGO\KingdomCome.exe" set "B=%~f1\Bin\Win64MasterMasterEpicPGO"
-if not defined B if exist "%~1\Bin\Win64\KingdomCome.exe" set "B=%~f1\Bin\Win64"
-if not defined B for /d %%V in ("%~1\Bin\*") do if exist "%%~fV\KingdomCome.exe" set "B=%%~fV"
-if not defined B exit /b
-set "GAME=%~f1"
-for %%V in ("%B%") do set "BN=Bin\%%~nxV"
-exit /b
+@KCD_FINDGAME@

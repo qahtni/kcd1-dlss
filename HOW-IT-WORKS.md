@@ -1,6 +1,6 @@
 # How it works
 
-Game: Kingdom Come: Deliverance 1.9.8 (Steam, build 22623230), CryEngine, 64-bit DirectX 11. The plugin is `tools/asi/kcd_dlss.c`, one C file with no C runtime, loaded by Ultimate ASI Loader (`version.dll`) when `KingdomCome.exe` starts.
+Game: Kingdom Come: Deliverance 1.9.8 (Steam, build 22623230), CryEngine, 64-bit DirectX 11. The plugin is `tools/asi/kcd_dlss.c` with no C runtime; that file is the list of its parts: `tools/asi/feature/` is what this mod does, `tools/asi/common/` ties it to the code all my KCD mods share. It is loaded by Ultimate ASI Loader (`version.dll`) when `KingdomCome.exe` starts.
 
 ## Where DLSS goes
 

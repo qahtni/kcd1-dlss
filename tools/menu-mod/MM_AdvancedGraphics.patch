@@ -1,6 +1,6 @@
 --- MM_AdvancedGraphics.xml.orig
 +++ MM_AdvancedGraphics.xml
-@@ -472,0 +473,102 @@
+@@ -472,0 +473,126 @@
 +    <Node Id="980" Class="UI:Functions:MainMenu:AddChoicesButton" pos="-740,-970,0" flags="0">
 +      <Inputs instanceID="-1" buttonId="SW_DLSS" containerIndex="0" uiText="DLSS / Upscaling" tooltip="Quality: best for 1080p and 1440p. Performance: fastest, best for 4K. DLAA: native resolution, the best picture, slower. Off: the game's own picture." disable="0" sound="" />
 +    </Node>
@@ -94,6 +94,30 @@
 +    <Node Id="1014" Class="UI:Functions:MainMenu:GetChoice" pos="760,5840,0" flags="0">
 +      <Inputs instanceID="-1" id="SW_DLSSSHARP" containerIndex="0" />
 +    </Node>
++    <Node Id="1015" Class="Debug:ConsoleVariable" pos="1510,1470,0" flags="0">
++      <Inputs CVar="r_DLSSMode" Value="4" />
++    </Node>
++    <Node Id="1016" Class="UI:Functions:MainMenu:SetChoice" pos="1990,1470,0" flags="0">
++      <Inputs instanceID="-1" id="SW_DLSS" containerIndex="0" choiceId="0" />
++    </Node>
++    <Node Id="1017" Class="Debug:ConsoleVariable" pos="1510,1540,0" flags="0">
++      <Inputs CVar="r_DLSSPreset" Value="0" />
++    </Node>
++    <Node Id="1018" Class="UI:Functions:MainMenu:SetChoice" pos="1990,1540,0" flags="0">
++      <Inputs instanceID="-1" id="SW_DLSSPRESET" containerIndex="0" choiceId="0" />
++    </Node>
++    <Node Id="1019" Class="Debug:ConsoleVariable" pos="1510,1610,0" flags="0">
++      <Inputs CVar="r_DLSSFrameGen" Value="0" />
++    </Node>
++    <Node Id="1020" Class="UI:Functions:MainMenu:SetChoice" pos="1990,1610,0" flags="0">
++      <Inputs instanceID="-1" id="SW_DLSSFG" containerIndex="0" choiceId="0" />
++    </Node>
++    <Node Id="1021" Class="Debug:ConsoleVariable" pos="1510,1680,0" flags="0">
++      <Inputs CVar="r_DLSSSharpness" Value="0" />
++    </Node>
++    <Node Id="1022" Class="UI:Functions:MainMenu:SetChoice" pos="1990,1680,0" flags="0">
++      <Inputs instanceID="-1" id="SW_DLSSSHARP" containerIndex="0" choiceId="0" />
++    </Node>
 +    <Node Id="1002" Class="Debug:ConsoleVariable" pos="1510,1330,0" flags="0">
 +      <Inputs CVar="r_DLSSFrameGen" Value="0" />
 +    </Node>
@@ -103,7 +127,7 @@
 +    <Node Id="1004" Class="UI:Functions:MainMenu:GetChoice" pos="760,5770,0" flags="0">
 +      <Inputs instanceID="-1" id="SW_DLSSFG" containerIndex="0" />
 +    </Node>
-@@ -787 +889,23 @@
+@@ -787 +913,23 @@
 -    <Edge nodeIn="557" nodeOut="824" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="980" nodeOut="824" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="981" nodeOut="980" portIn="Call" portOut="OnCall" enabled="1" />
@@ -128,32 +152,40 @@
 +    <Edge nodeIn="1005" nodeOut="1001" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1006" nodeOut="1005" portIn="Call" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="557" nodeOut="1006" portIn="Call" portOut="OnCall" enabled="1" />
-@@ -847,0 +972,28 @@
+@@ -847,0 +996,36 @@
 +    <Edge nodeIn="988" nodeOut="146" portIn="Get" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="989" nodeOut="988" portIn="Call" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="989" nodeOut="988" portIn="choiceId" portOut="CurValue" enabled="1" />
-+    <Edge nodeIn="988" nodeOut="732" portIn="Set" portOut="onEvent" enabled="1" />
++    <Edge nodeIn="1015" nodeOut="732" portIn="Set" portOut="onEvent" enabled="1" />
++    <Edge nodeIn="1016" nodeOut="1015" portIn="Call" portOut="CurValue" enabled="1" />
++    <Edge nodeIn="1016" nodeOut="1015" portIn="choiceId" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="990" nodeOut="785" portIn="Call" portOut="out" enabled="1" />
 +    <Edge nodeIn="988" nodeOut="990" portIn="Set" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="988" nodeOut="990" portIn="Value" portOut="ReturnVal" enabled="1" />
 +    <Edge nodeIn="995" nodeOut="146" portIn="Get" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="996" nodeOut="995" portIn="Call" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="996" nodeOut="995" portIn="choiceId" portOut="CurValue" enabled="1" />
-+    <Edge nodeIn="995" nodeOut="732" portIn="Set" portOut="onEvent" enabled="1" />
++    <Edge nodeIn="1017" nodeOut="732" portIn="Set" portOut="onEvent" enabled="1" />
++    <Edge nodeIn="1018" nodeOut="1017" portIn="Call" portOut="CurValue" enabled="1" />
++    <Edge nodeIn="1018" nodeOut="1017" portIn="choiceId" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="997" nodeOut="785" portIn="Call" portOut="out" enabled="1" />
 +    <Edge nodeIn="995" nodeOut="997" portIn="Set" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="995" nodeOut="997" portIn="Value" portOut="ReturnVal" enabled="1" />
 +    <Edge nodeIn="1002" nodeOut="146" portIn="Get" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1003" nodeOut="1002" portIn="Call" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="1003" nodeOut="1002" portIn="choiceId" portOut="CurValue" enabled="1" />
-+    <Edge nodeIn="1002" nodeOut="732" portIn="Set" portOut="onEvent" enabled="1" />
++    <Edge nodeIn="1019" nodeOut="732" portIn="Set" portOut="onEvent" enabled="1" />
++    <Edge nodeIn="1020" nodeOut="1019" portIn="Call" portOut="CurValue" enabled="1" />
++    <Edge nodeIn="1020" nodeOut="1019" portIn="choiceId" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="1004" nodeOut="785" portIn="Call" portOut="out" enabled="1" />
 +    <Edge nodeIn="1002" nodeOut="1004" portIn="Set" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1002" nodeOut="1004" portIn="Value" portOut="ReturnVal" enabled="1" />
 +    <Edge nodeIn="1012" nodeOut="146" portIn="Get" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1013" nodeOut="1012" portIn="Call" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="1013" nodeOut="1012" portIn="choiceId" portOut="CurValue" enabled="1" />
-+    <Edge nodeIn="1012" nodeOut="732" portIn="Set" portOut="onEvent" enabled="1" />
++    <Edge nodeIn="1021" nodeOut="732" portIn="Set" portOut="onEvent" enabled="1" />
++    <Edge nodeIn="1022" nodeOut="1021" portIn="Call" portOut="CurValue" enabled="1" />
++    <Edge nodeIn="1022" nodeOut="1021" portIn="choiceId" portOut="CurValue" enabled="1" />
 +    <Edge nodeIn="1014" nodeOut="785" portIn="Call" portOut="out" enabled="1" />
 +    <Edge nodeIn="1012" nodeOut="1014" portIn="Set" portOut="OnCall" enabled="1" />
 +    <Edge nodeIn="1012" nodeOut="1014" portIn="Value" portOut="ReturnVal" enabled="1" />

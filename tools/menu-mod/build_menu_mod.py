@@ -303,10 +303,10 @@ def main():
         else:
             p.ok("row %s with options %s" % (bid, ", ".join(opts)))
         cv = [i for i in nodes if cls[i] == "Debug:ConsoleVariable" and nodes[i].find("Inputs").get("CVar") == cvar]
-        if len(cv) != 1 or cv[0] not in newset:
-            p.err("expected exactly one new Debug:ConsoleVariable with CVar=%s, found %s" % (cvar, cv))
+        if len(cv) != 2 or not newset.issuperset(cv):   # the row's own and the one for Reset
+            p.err("expected exactly two new Debug:ConsoleVariable with CVar=%s, found %s" % (cvar, cv))
         else:
-            p.ok("exactly one Debug:ConsoleVariable (node %s) with CVar %s, Value=%r" % (cv[0], cvar, nodes[cv[0]].find("Inputs").get("Value")))
+            p.ok("two Debug:ConsoleVariable (nodes %s) with CVar %s, Value=%r" % (", ".join(cv), cvar, nodes[cv[0]].find("Inputs").get("Value")))
 
     if p.errors:
         return finish(p)

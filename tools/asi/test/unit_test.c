@@ -62,15 +62,51 @@ void unit_entry(void)
     { static char big[20000]; char *r; DWORD rn, re; int k; static const char bom[] = "\xef\xbb\xbfMode = Balanced\r\n";
       h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL); T(h != INVALID_HANDLE_VALUE);
       ini_save_key("Mode", "mode", "Quality"); CloseHandle(h);
-      r = ini_read(&rn, &re); T(r != NULL && rn == sizeof ini - 1 && same((const BYTE *)r, (const BYTE *)ini, rn)); if (r) VirtualFree(r, 0, MEM_RELEASE);
+      r = ini_bytes(L".\\KCDDLSS.ini", &rn, &re); T(r != NULL && rn == sizeof ini - 1 && same((const BYTE *)r, (const BYTE *)ini, rn)); if (r) VirtualFree(r, 0, MEM_RELEASE);
+      /* what could not be saved is saved later, the newest value of each key; nothing is written twice */
+      { DWORD t = GetTickCount() + 60000; T(g_owe_n == 1); h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        ini_save_key("Sharpness", "sharpness", "0.7"); ini_save_key("Mode", "mode", "DLAA"); T(g_owe_n == 2); ini_owed(t); T(g_owe_n == 2); CloseHandle(h);
+        ini_owed(t + 1000); T(g_owe_n == 2); ini_owed(t + 2000); T(g_owe_n == 0); cfg_load(); T(g_cfg.mode == 6); T(t_near(g_cfg.sharpness, 0.7f));
+        h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL); ini_save_key("Mode", "mode", "Quality"); T(g_owe_n == 1); CloseHandle(h);
+        ini_save_key("Mode", "mode", "Balanced"); T(g_owe_n == 0); ini_owed(t + 9000); cfg_load(); T(g_cfg.mode == 1); }
+      /* a function table stays writable after we were there, and executable when it lies between code */
+      { BYTE *pg = VirtualAlloc(NULL, 0x3000, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY); MEMORY_BASIC_INFORMATION m; DWORD was;
+        T(table_open(pg + 8, 8)); VirtualQuery(pg, &m, sizeof m); T(m.Protect == PAGE_READWRITE && m.RegionSize == 0x1000); pg[8] = 1; T(table_open(pg + 8, 8));
+        T(table_open(pg + 0xff8, 16)); VirtualQuery(pg + 0x1000, &m, sizeof m); T(m.Protect == PAGE_READWRITE);
+        VirtualProtect(pg + 0x2000, 0x1000, PAGE_EXECUTE_READ, &was); T(table_open(pg + 0x2000, 8)); VirtualQuery(pg + 0x2000, &m, sizeof m); T(m.Protect == PAGE_EXECUTE_READWRITE);
+        VirtualFree(pg, 0, MEM_RELEASE); T(!table_open(pg, 8)); }
       for (k = 0; k < (int)sizeof big; k++) big[k] = k % 50 == 48 ? '\r' : k % 50 == 49 ? '\n' : k % 50 ? 'x' : ';';
       h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); WriteFile(h, big, sizeof big, &w, NULL); WriteFile(h, "Mode = Balanced", 15, &w, NULL); CloseHandle(h);
-      cfg_load(); T(g_cfg.mode == 1); ini_save_key("Mode", "mode", "Quality"); r = ini_read(&rn, &re); T(r != NULL && rn == sizeof big + 14 && same((const BYTE *)r, (const BYTE *)big, sizeof big)); if (r) VirtualFree(r, 0, MEM_RELEASE);
+      cfg_load(); T(g_cfg.mode == 1); ini_save_key("Mode", "mode", "Quality"); r = ini_bytes(L".\\KCDDLSS.ini", &rn, &re); T(r != NULL && rn == sizeof big + 14 && same((const BYTE *)r, (const BYTE *)big, sizeof big)); if (r) VirtualFree(r, 0, MEM_RELEASE);
       cfg_load(); T(g_cfg.mode == 2);
       h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); WriteFile(h, bom, sizeof bom - 1, &w, NULL); CloseHandle(h);
-      cfg_load(); T(g_cfg.mode == 1); ini_save_key("Mode", "mode", "DLAA"); r = ini_read(&rn, &re); T(r != NULL && rn == 16 && (BYTE)r[0] == 0xef && r[3] == 'M'); if (r) VirtualFree(r, 0, MEM_RELEASE);
+      cfg_load(); T(g_cfg.mode == 1); ini_save_key("Mode", "mode", "DLAA"); r = ini_bytes(L".\\KCDDLSS.ini", &rn, &re); T(r != NULL && rn == 16 && (BYTE)r[0] == 0xef && r[3] == 'M'); if (r) VirtualFree(r, 0, MEM_RELEASE);
       cfg_load(); T(g_cfg.mode == 6); T(GetFileAttributesW(L".\\KCDDLSS.ini.new") == INVALID_FILE_ATTRIBUTES);
       DeleteFileW(L".\\KCDDLSS.ini"); ini_save_key("Mode", "mode", "Quality"); cfg_load(); T(g_cfg.mode == 2);
+      /* saved as UTF-16: read, and written back as plain text. Values that are no number keep the default, On and Off count */
+      { static const WCHAR u16[] = L"\xfeff; K\x00f6nig\r\nMode = DLAA\r\nMipBias =\r\nObjectMV = on\r\nSmoothRipples = Off ; no\r\nSharpness = high\r\nStableBlur = -.5\r\nGIFullRes = 2 (all)\r\nShowInfo = yes\r\nMenuRows = - 1\r\n";
+        float sh = g_cfg.sharpness = 0.25f; int mr = g_cfg.menurows; g_cfg.mipbias = 1; g_cfg.objectmv = 0; g_cfg.ripples = 1; g_cfg.showinfo = 0; g_cfg.gifull = 1;
+        h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); WriteFile(h, u16, sizeof u16 - 2, &w, NULL); CloseHandle(h);
+        cfg_load(); T(g_cfg.mode == 6); T(g_cfg.mipbias == 1); T(g_cfg.objectmv == 1); T(g_cfg.ripples == 0); T(t_near(g_cfg.sharpness, sh)); T(t_near(g_cfg.blur, -0.5f)); T(g_cfg.gifull == 2); T(g_cfg.showinfo == 1); T(g_cfg.menurows == mr);
+        ini_save_key("Mode", "mode", "Balanced"); r = ini_bytes(L".\\KCDDLSS.ini", &rn, &re); T(r != NULL && r[0] == ';' && (BYTE)r[3] == 0xc3 && (BYTE)r[4] == 0xb6 && mem_find(r, rn, "Mode = Balanced\r\n", 0) && mem_find(r, rn, "MenuRows = - 1\r\n", 0)); if (r) VirtualFree(r, 0, MEM_RELEASE);
+        g_cfg.ripples = 0; cfg_load(); T(g_cfg.mode == 1); T(g_cfg.objectmv == 1);
+        g_cfg.ripples = 1; g_cfg.showinfo = 0; g_cfg.objectmv = 1; g_cfg.blur = 0; }
+      /* a write-protected command file is run once and is gone */
+      { static const char c[] = "stats"; h = CreateFileW(L".\\KCDDLSS.cmd", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_READONLY, NULL); WriteFile(h, c, sizeof c - 1, &w, NULL); CloseHandle(h);
+        T(GetFileAttributesW(L".\\KCDDLSS.cmd") & FILE_ATTRIBUTE_READONLY); cmdfile_poll(); T(GetFileAttributesW(L".\\KCDDLSS.cmd") == INVALID_FILE_ATTRIBUTES); }
+      /* the import table entry of a function, and none for a name that is not there */
+      { BYTE *me = (BYTE *)GetModuleHandleW(NULL); void **iat = kcd_import(me, "Kernel32.DLL", "GetProcAddress");
+        T(iat != NULL && *iat == (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetProcAddress")); T(!kcd_import(me, "kernel32.dll", "getprocaddress")); T(!kcd_import(me, "other.dll", "GetProcAddress")); }
+      /* the crash line names the place, once for each place, and not while a guarded read is running */
+      { static CONTEXT cx; EXCEPTION_RECORD er; EXCEPTION_POINTERS ep = { &er, &cx }; WCHAR was[MAX_PATH + 8]; int open = g_log_open; char *q; DWORD qn, qe, n1;
+        memcpy(was, g_log_path, sizeof was); g_log_path[0] = 0; wcat(g_log_path, MAX_PATH, L".\\crash.log"); g_log_open = 0;
+        memset(&er, 0, sizeof er); er.ExceptionCode = 0xC0000005; er.ExceptionAddress = (void *)crash_handler; er.NumberParameters = 2; er.ExceptionInformation[1] = 0x1234; RtlCaptureContext(&cx);
+        g_probing = 1; T(crash_handler(&ep) == EXCEPTION_CONTINUE_SEARCH); g_probing = 0; T(!g_log_open);
+        T(crash_handler(&ep) == EXCEPTION_CONTINUE_SEARCH); q = ini_bytes(g_log_path, &n1, &qe); T(q && mem_find(q, n1, "CRASH (only if the log ends here", 0) && mem_find(q, n1, "unit_test.exe+0x", 0) && mem_find(q, n1, " reading 0x1234; stack:", 0)); if (q) VirtualFree(q, 0, MEM_RELEASE);
+        crash_handler(&ep); q = ini_bytes(g_log_path, &qn, &qe); T(q && qn == n1); if (q) VirtualFree(q, 0, MEM_RELEASE);
+        DeleteFileW(g_log_path); memcpy(g_log_path, was, sizeof was); g_log_open = open; }
+      /* the name of this plugin and the one of the ripples can be taken once in a game; ripples switched off take it too */
+      T(plugin_first(L"KCDDLSS")); T(!plugin_first(L"KCDDLSS")); g_cfg.ripples = 0; water_install(); T(!water_claim()); g_cfg.ripples = 1;
       h = CreateFileW(L".\\KCDDLSS.ini", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); WriteFile(h, ini, sizeof ini - 1, &w, NULL); CloseHandle(h); cfg_load(); }
     /* no user name in the log */
     { static const struct { const WCHAR *in; const char *out; } P[] = { { L"C:\\Users\\Jan Novak\\Desktop\\a.dll", "C:\\Users\\*\\Desktop\\a.dll" }, { L"Z:\\home\\jan\\x", "Z:\\home\\*\\x" }, { L"Z:\\run\\media\\jan\\SSD\\y", "Z:\\run\\media\\*\\SSD\\y" }, { L"c:/users/jan", "c:/users/*" }, { L"D:\\Games\\KCD", "D:\\Games\\KCD" }, { L"C:\\Users\\", "C:\\Users\\" } };

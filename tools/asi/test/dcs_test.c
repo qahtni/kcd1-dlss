@@ -2,9 +2,10 @@
  * Round 0 runs Wine's own SwapDeviceContextState, round 1 ours, with the same steps and the same checks:
  *   the game's state is set -> swap to the overlay's object -> the context is clear -> other state is set -> swap back -> everything is as before;
  *   second visit: the overlay's object still has its state; no reference is lost or left over.
- * Cannot test: DXMT itself, the overlay. Run: see ../test.sh. Exit code = failed checks. */
+ * Cannot test: DXMT itself, the overlay. Run: see ../test.sh. Exit code is nonzero on failure. */
 #include "../kcd_dlss.c"
 static int t_fail, t_n, t_round;
+#include "finish_d3d_test.h"
 static void t_out(const char *s) { DWORD n = 0, w; while (s[n]) n++; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s, n, &w, NULL); }
 static void t_num(int x) { char b[12]; int k = 11, m = x < 0; if (m) x = -x; b[k] = 0; do { b[--k] = (char)('0' + x % 10); x /= 10; } while (x); if (m) b[--k] = '-'; t_out(b + k); }
 static void t_check(int ok, const char *what, int line) { t_n++; if (!ok) { t_fail++; t_out("FAIL  dcs round "); t_num(t_round); t_out(" line "); t_num(line); t_out(": "); t_out(what); t_out("\n"); } }
@@ -128,5 +129,5 @@ void dcs_entry(void)
             holds(&S[0], 0, __LINE__); t_out("note  dcs: one swap and back takes "); t_num((int)((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart / 200)); t_out(" us here\n"); IUnknown_Release(ov); }
     }
     t_out(t_fail ? "FAIL  dcs test: " : "ok    dcs test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
-    ExitProcess((UINT)t_fail);
+    finish_test(t_fail);
 }

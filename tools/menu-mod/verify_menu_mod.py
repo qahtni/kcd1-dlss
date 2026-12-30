@@ -133,8 +133,11 @@ def main():
 
         print("\n== flows")
         cur = [i for i in mine if cls[i] == "Debug:ConsoleVariable"]
+        rcv = next((i for i in cur if not src(i, "Get")), None)          # Reset has a pair of its own: a second edge into one input is lost
+        cur = [i for i in cur if i != rcv]
         cv = cur[0] if cur else None
-        setc = [i for i in mine if cls[i] == "UI:Functions:MainMenu:SetChoice"]
+        rset = [i for i in mine if cls[i] == "UI:Functions:MainMenu:SetChoice" and src(i, "Call") == [(rcv, "CurValue")]]
+        setc = [i for i in mine if cls[i] == "UI:Functions:MainMenu:SetChoice" and i not in rset]
         getc = [i for i in mine if cls[i] == "UI:Functions:MainMenu:GetChoice"]
         if cv:
             print("  page open : %s" % "; ".join("%s.%s -> %s.Get" % (label(s), po, label(cv)) for s, po in src(cv, "Get")))
@@ -144,8 +147,8 @@ def main():
             if getc:
                 print("              %s.OnCall -> %s.Set ; %s.ReturnVal -> %s.Value" % (label(getc[0]), label(cv), label(getc[0]), label(cv)))
             print("  reset     : %s  (Value constant = %r)" % (
-                "; ".join("%s.%s -> %s.Set" % (label(s), po, label(cv)) for s, po in src(cv, "Set") if s not in mset),
-                inp(cv, "Value")))
+                "; ".join("%s.%s -> %s.Set" % (label(s), po, label(rcv)) for s, po in src(rcv, "Set")) if rcv else "(none)",
+                inp(rcv, "Value") if rcv else None))
 
         print("\n== expectations")
         check(len(cur) == 1, "exactly one Debug:ConsoleVariable on %s (node %s)" % (CVAR, cv))
@@ -176,7 +179,7 @@ def main():
             check(set(src(setc[0], "Call")) == {(cv, "CurValue")} and set(src(setc[0], "choiceId")) == {(cv, "CurValue")},
                   "SetChoice %s gets Call and choiceId from CurValue" % BUTTON)
             check(inp(setc[0], "id") == BUTTON, "SetChoice targets %s" % BUTTON)
-            check(set(src(cv, "Set")) >= {(getc[0], "OnCall")} and src(cv, "Value") == [(getc[0], "ReturnVal")],
+            check(src(cv, "Set") == [(getc[0], "OnCall")] and src(cv, "Value") == [(getc[0], "ReturnVal")],
                   "Apply: GetChoice.OnCall -> Set and GetChoice.ReturnVal -> Value")
             get_src = src(cv, "Get")
             check(len(get_src) == 1 and cls[get_src[0][0]] == "UI:Functions:MainMenu:AddButton"
@@ -189,9 +192,10 @@ def main():
             also = [t for t in (nin for nin, nout, pin, pout in edges if nout == g_in[0][0] and pout == "out" and pin == "Call")
                     if cls[t] == "UI:Functions:MainMenu:GetChoice"]
             check(len(also) >= 14 and getc[0] in also, "that Logic:Any also calls the other %d GetChoice nodes" % (len(also) - 1))
-            reset_src = [s for s, po in src(cv, "Set") if s not in mset]
-            check(len(reset_src) == 1 and cls[reset_src[0]] == "UI:Events:MainMenu:OnConfirm"
-                  and inp(reset_src[0], "Idx") == "RESET_ADVANCED_GRAPHIC" and inp(cv, "Value") == RESET,
+            reset_src = [s for s, po in src(rcv, "Set")] if rcv else []
+            check(len(reset_src) == 1 and cls[reset_src[0]] == "UI:Events:MainMenu:OnConfirm" and not src(rcv, "Value")
+                  and inp(reset_src[0], "Idx") == "RESET_ADVANCED_GRAPHIC" and inp(rcv, "Value") == RESET
+                  and len(rset) == 1 and src(rset[0], "choiceId") == [(rcv, "CurValue")] and inp(rset[0], "id") == BUTTON,
                   "Reset: confirmed RESET_ADVANCED_GRAPHIC -> Set with constant Value %s" % RESET)
 
     # ---- both rows together
@@ -199,6 +203,8 @@ def main():
     ids = sorted(int(i) for i in all_mine)
     check(ids == list(range(ids[0], ids[0] + len(ids))), "the new node ids are contiguous (%d..%d)" % (ids[0], ids[-1]))
     check(all(int(i) < ids[0] for i in nodes if i not in all_mine), "all original node ids are below the new ones")
+    many = sorted({(nin, pin) for nin, nout, pin, pout in edges if sum(1 for e in edges if e[0] == nin and e[2] == pin) > 1})
+    check(not many, "no input of any node has more than one edge %s" % (many or ""))
     getcs = [i for i in all_mine if cls[i] == "UI:Functions:MainMenu:GetChoice"]
     check(len({src(g, "Call")[0][0] for g in getcs if src(g, "Call")}) == 1, "both GetChoice nodes hang off the same Logic:Any (one Apply)")
     print()

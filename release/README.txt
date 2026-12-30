@@ -122,6 +122,9 @@ GIFullRes = 1: finer global illumination, which looks blocky at DLSS render
 CleanMotionBlur = 1: draws the game's motion blur after the upscaler, so moving
   things keep smooth edges. 0 = the game's own. Needs Motion Blur on in the
   game's settings.
+CleanScreenEffects = 1: draws the game's screen effects (drunk, hit on the
+  head, poison, water, frost) after the upscaler, so they leave no hard copies
+  behind moving things. 0 = the game's own.
 InventoryFix = 1: smooth outline of the character in the inventory.
 SmoothRipples = 1: water ripples move at the full frame rate. 0 = the game's own.
 @STD@  Not on a Mac.

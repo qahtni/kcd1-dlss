@@ -19,6 +19,7 @@
 #      Bin/Win64/KCDDLSS-Licenses. It stays off until you switch it on in the game's menu.
 #      A standalone KCDGrassFix.asi (30 FPS Grass Fix) and the KCDWater.asi of the Grass & Water Fix
 #      1.1.0 are renamed to .off: this mod contains both.
+#   (3. and 4. only for the copy that Steam starts. For a Heroic or Lutris copy it tells you what to set there.)
 #   3. Steam/Proton: adds the line "version"="native,builtin" to the game's Proton prefix
 #      (DLL overrides in user.reg, backup kept), so Proton loads version.dll from the game folder.
 #   4. Steam: puts WINEDLLOVERRIDES="version=n,b" in front of the game's launch options (the same
@@ -47,79 +48,8 @@ KNOWN="@KNOWN_SHAS@"   # every library a version of this mod has installed
 LINE='"version"="native,builtin"'
 COPIED=
 die() { echo; echo "ERROR: $*"; [ -n "$COPIED" ] && echo "Some files were already copied. Solve the problem, then run this installer again." || echo "Nothing was changed."; exit 1; }
-sha() { sha256sum "$1" | cut -d' ' -f1; }
 ours() { case " $KNOWN " in *" $(basename "$1"):$(sha "$1") "*) return 0;; esac; return 1; }   # a library an older version of this mod installed: replaced. Any other is your own: kept
-sub() { find "$1" -maxdepth 1 -type d -iname "$2" 2>/dev/null | head -n 1; }   # folder by name, any case (GOG has "bin")
-bin_dir() {  # the folder in Bin that holds KingdomCome.exe (its name differs: Win64, on Epic Win64MasterMasterEpicPGO)
-  # more than one: the known names win, Epic's first (some have a copy of it named Win64); the others are backups
-  local b l; b=$(sub "$1" bin); [ -n "$b" ] || return 1
-  l=$(find "$b" -mindepth 2 -maxdepth 2 -type f -iname kingdomcome.exe -printf '%h\n' 2>/dev/null | sort); [ -n "$l" ] || return 1
-  { grep -i '/win64mastermasterepicpgo$' <<< "$l"; grep -i '/win64$' <<< "$l"; echo "$l"; } | head -n 1
-}
-is_game() { bin_dir "$1" >/dev/null; }
-heroic_dirs() {  # install folders of the Epic and GOG games in Heroic (native and Flatpak)
-  local c
-  for c in "$HOME/.config/heroic" "$HOME/.var/app/com.heroicgameslauncher.hgl/config/heroic"; do
-    cat "$c/legendaryConfig/legendary/installed.json" "$c/gog_store/installed.json" 2>/dev/null |
-      grep -oE '"install_path"[[:space:]]*:[[:space:]]*"[^"]+"' | sed 's/^.*:[[:space:]]*"//; s/"$//'
-  done
-}
-steam_libs() {  # every Steam library folder, one per line
-  local r
-  for r in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root" \
-           "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam" "$HOME/.var/app/com.valvesoftware.Steam/data/Steam"; do
-    [ -d "$r/steamapps" ] || continue
-    echo "$r"; sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$r/steamapps/libraryfolders.vdf" 2>/dev/null
-  done
-}
-find_game() {  # candidate game folders, one per line
-  local d lib
-  for d in "$SELF/../.." "$SELF"; do is_game "$d" && { (cd "$d" && pwd -P); return; }; done
-  steam_libs | while IFS= read -r lib; do d=$lib/steamapps/common/KingdomComeDeliverance; is_game "$d" && (cd "$d" && pwd -P); done
-  heroic_dirs | while IFS= read -r d; do is_game "$d" && (cd "$d" && pwd -P); done
-  find "$HOME/Games" -maxdepth 6 -type f -ipath '*/bin/*/kingdomcome.exe' -printf '%h\n' 2>/dev/null |
-    while IFS= read -r d; do d=$(dirname "$(dirname "$d")"); is_game "$d" && (cd "$d" && pwd -P); done
-}
-steam_roots() {  # Steam installs (not libraries), each once
-  local r
-  for r in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root" \
-           "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam" "$HOME/.var/app/com.valvesoftware.Steam/data/Steam"; do
-    [ -d "$r/userdata" ] && (cd "$r" && pwd -P)
-  done | awk '!seen[$0]++'
-}
-user_configs() {  # every Steam user's localconfig.vdf
-  local r f
-  steam_roots | while IFS= read -r r; do
-    for f in "$r"/userdata/*/config/localconfig.vdf; do
-      [ -f "$f" ] && [ "$(basename "$(dirname "$(dirname "$f")")")" != 0 ] && echo "$(stat -c %Y "$f") $f"
-    done
-  done | sort -rn | cut -d' ' -f2-   # newest first: the account in use
-}
-steam_running() { pgrep -x steam >/dev/null; }
-lo_py() {  # Steam launch option editor (source: tools/release/launch_option.py)
-  python3 -I - "$@" <<'GAF_PY'
-@LAUNCH_OPTION_PY@
-GAF_PY
-}
-wait_steam_closed() {  # 0 = Steam is closed now, 1 = the user skipped or nobody can answer
-  local a i
-  while steam_running; do
-    echo "Steam is running. Steam saves its settings when it closes, which would undo this change."
-    [ -t 0 ] || return 1
-    echo "Close Steam now: Steam menu > Exit (Desktop Mode: right-click the Steam icon in the taskbar > Exit Steam)."
-    read -r -p "Press Enter when Steam is closed, or type S and press Enter to skip this step: " a || return 1
-    case $a in s|S) return 1;; esac
-    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do steam_running || break; read -r -t 1 _ < /dev/null; done
-  done
-  return 0
-}
-prefix_busy() {  # is a wineserver of this prefix still alive? (it rewrites user.reg when it exits)
-  local p
-  for p in $(pgrep -x wineserver); do
-    tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qxF "WINEPREFIX=$1" && return 0
-  done
-  return 1
-}
+@KCD_COMMON@
 
 SELF=$(cd "$(dirname "$0")" && pwd -P)
 echo "DLSS for Kingdom Come: Deliverance @VERSION@ - install"
@@ -154,15 +84,15 @@ for e in $FG_SHAS; do f=install/FrameGeneration/${e%%:*}
 @OPTI@[ "$(sha "$SELF/install/OptiScaler/OptiScaler.dll")" = "$OPTI_SHA" ] || die "install/OptiScaler/OptiScaler.dll is damaged. Download the mod again."
 
 # 1. The files next to KingdomCome.exe
-cp -f "$SELF/install/KCDDLSS.asi" "$B/KCDDLSS.asi" || { rm -f "$B/KCDDLSS.asi"; die "Could not copy KCDDLSS.asi to $B."; }
+cp --remove-destination "$SELF/install/KCDDLSS.asi" "$B/KCDDLSS.asi" || { rm -f "$B/KCDDLSS.asi"; die "Could not copy KCDDLSS.asi to $B."; }
 COPIED=1
 rm -f "$B/KCDDLSS.log"
 echo "Mod: $BN/KCDDLSS.asi copied."
 if [ -e "$B/KCDDLSS.ini" ]; then echo "Settings: $BN/KCDDLSS.ini is already there. Kept (delete it to get the defaults)."
-else cp -f "$SELF/install/KCDDLSS.ini" "$B/KCDDLSS.ini" || die "Could not copy KCDDLSS.ini to $B."; echo "Settings: $BN/KCDDLSS.ini copied."; fi
+else cp --remove-destination "$SELF/install/KCDDLSS.ini" "$B/KCDDLSS.ini" || die "Could not copy KCDDLSS.ini to $B."; echo "Settings: $BN/KCDDLSS.ini copied."; fi
 @STD@if [ -e "$B/nvngx_dlss.dll" ] && ! ours "$B/nvngx_dlss.dll"; then echo "DLSS: $BN/nvngx_dlss.dll is already there and is your own version. Kept."
-@STD@else cp -f "$SELF/install/nvngx_dlss.dll" "$B/nvngx_dlss.dll" || { rm -f "$B/nvngx_dlss.dll"; die "Could not copy nvngx_dlss.dll to $B (disk full?). The half-copied file was removed."; }
-@STD@     cp -f "$SELF/install/NVIDIA-DLSS-LICENSE.txt" "$B/NVIDIA-DLSS-LICENSE.txt" 2>/dev/null; echo "DLSS: $BN/nvngx_dlss.dll copied (NVIDIA DLSS @DLSS_VERSION@)."; fi
+@STD@else cp --remove-destination "$SELF/install/nvngx_dlss.dll" "$B/nvngx_dlss.dll" || { rm -f "$B/nvngx_dlss.dll"; die "Could not copy nvngx_dlss.dll to $B (disk full?). The half-copied file was removed."; }
+@STD@     cp --remove-destination "$SELF/install/NVIDIA-DLSS-LICENSE.txt" "$B/NVIDIA-DLSS-LICENSE.txt" 2>/dev/null; echo "DLSS: $BN/nvngx_dlss.dll copied (NVIDIA DLSS @DLSS_VERSION@)."; fi
 @STD@# Coming from the OptiScaler download: its line in the settings would keep NVIDIA DLSS switched off.
 @STD@if grep -qiE '^[[:space:]]*NgxDll[[:space:]]*=[[:space:]]*OptiScaler' "$B/KCDDLSS.ini"; then
 @STD@  sed -i -E 's/^[[:space:]]*(NgxDll[[:space:]]*=)/;\1/I' "$B/KCDDLSS.ini"
@@ -173,23 +103,23 @@ else cp -f "$SELF/install/KCDDLSS.ini" "$B/KCDDLSS.ini" || die "Could not copy K
 # Frame generation (off until switched on in the menu). An AMD library that is already there stays; NVIDIA's files belong together and must match the mod.
 for e in $FG_SHAS; do f=${e%%:*}
   case $f in sl.*|nvngx_dlssg.dll) ;; *) [ -e "$B/$f" ] && { echo "Frame generation: $BN/$f is already there. Kept."; continue; };; esac
-  cp -f "$SELF/install/FrameGeneration/$f" "$B/$f" || { rm -f "$B/$f"; die "Could not copy $f to $B (disk full?). The half-copied file was removed."; }
+  cp --remove-destination "$SELF/install/FrameGeneration/$f" "$B/$f" || { rm -f "$B/$f"; die "Could not copy $f to $B (disk full?). The half-copied file was removed."; }
 done
-mkdir -p "$B/KCDDLSS-Licenses" && cp -f "$SELF/install/FrameGeneration/Licenses/"* "$B/KCDDLSS-Licenses/" 2>/dev/null
+mkdir -p "$B/KCDDLSS-Licenses" && cp --remove-destination "$SELF/install/FrameGeneration/Licenses/"* "$B/KCDDLSS-Licenses/" 2>/dev/null
 echo "Frame generation: its files are in $BN. It is off until you switch it on in the game's menu."
 @OPTI@# OptiScaler: a different OptiScaler.dll already there is the user's own setup and stays.
 @OPTI@if [ -e "$B/OptiScaler.dll" ] && ! ours "$B/OptiScaler.dll"; then
 @OPTI@  echo "OptiScaler: $BN/OptiScaler.dll is already there and is a different file. Left alone, the mod uses it."
 @OPTI@else
 @OPTI@  for f in OptiScaler.dll libxess.dll libxess_dx11.dll libxell.dll amd_fidelityfx_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_vk.dll; do
-@OPTI@    cp -f "$SELF/install/OptiScaler/$f" "$B/$f" || { rm -f "$B/$f"; die "Could not copy $f to $B (disk full?). The half-copied file was removed."; }
+@OPTI@    cp --remove-destination "$SELF/install/OptiScaler/$f" "$B/$f" || { rm -f "$B/$f"; die "Could not copy $f to $B (disk full?). The half-copied file was removed."; }
 @OPTI@  done
-@OPTI@  mkdir -p "$B/D3D12_Optiscaler" && cp -f "$SELF/install/OptiScaler/D3D12_Optiscaler/D3D12Core.dll" "$B/D3D12_Optiscaler/D3D12Core.dll" ||
+@OPTI@  mkdir -p "$B/D3D12_Optiscaler" && cp --remove-destination "$SELF/install/OptiScaler/D3D12_Optiscaler/D3D12Core.dll" "$B/D3D12_Optiscaler/D3D12Core.dll" ||
 @OPTI@    { rm -f "$B/D3D12_Optiscaler/D3D12Core.dll"; die "Could not copy D3D12_Optiscaler/D3D12Core.dll to $B (disk full?). The half-copied file was removed."; }
-@OPTI@  [ -e "$B/OptiScaler.ini" ] || cp -f "$SELF/install/OptiScaler/OptiScaler.ini" "$B/OptiScaler.ini" || die "Could not copy OptiScaler.ini to $B."
+@OPTI@  [ -e "$B/OptiScaler.ini" ] || cp --remove-destination "$SELF/install/OptiScaler/OptiScaler.ini" "$B/OptiScaler.ini" || die "Could not copy OptiScaler.ini to $B."
 @OPTI@  # OptiScaler.ini (also a kept one): GPU spoofing off; with it on OptiScaler 0.9.4 can hang at start when another game in the library has DLSS
 @OPTI@  sed -i -E 's/^[ \t]*(Dxgi|StreamlineSpoofing)[ \t]*=[^\r]*/\1=false/' "$B/OptiScaler.ini" && echo "Settings: OptiScaler.ini set to Dxgi=false and StreamlineSpoofing=false (GPU spoofing off)."
-@OPTI@  mkdir -p "$B/OptiScaler-Licenses" && cp -f "$SELF/install/OptiScaler/Licenses/"* "$B/OptiScaler-Licenses/" 2>/dev/null
+@OPTI@  mkdir -p "$B/OptiScaler-Licenses" && cp --remove-destination "$SELF/install/OptiScaler/Licenses/"* "$B/OptiScaler-Licenses/" 2>/dev/null
 @OPTI@  echo "OptiScaler: $BN/OptiScaler.dll and its FSR / XeSS files copied (OptiScaler @OPTI_VERSION@)."
 @OPTI@fi
 @OPTI@# KCDDLSS.ini: NgxDll = OptiScaler.dll (the line is replaced, or added if an old ini has none; CRLF kept)
@@ -207,74 +137,96 @@ if [ -e "$B/version.dll" ] && [ "$(sha "$B/version.dll")" != "$UAL_SHA" ]; then
   echo "Loader: $BN/version.dll is already there and is a different file. Left alone."
   echo "        If it is an ASI loader, the mod loads through it. Check $BN/KCDDLSS.log after a start."
 else
-  cp -f "$SELF/install/version.dll" "$B/version.dll" || die "Could not copy version.dll to $B."
-  cp -f "$SELF/install/Ultimate-ASI-Loader-LICENSE.txt" "$B/Ultimate-ASI-Loader-LICENSE.txt" 2>/dev/null
+  cp --remove-destination "$SELF/install/version.dll" "$B/version.dll" || die "Could not copy version.dll to $B."
+  cp --remove-destination "$SELF/install/Ultimate-ASI-Loader-LICENSE.txt" "$B/Ultimate-ASI-Loader-LICENSE.txt" 2>/dev/null
   echo "Loader: $BN/version.dll copied (Ultimate ASI Loader)."
 fi
 
 # 2. Proton: let it load version.dll from the game folder (Wine prefers its own copy otherwise)
-PFX=0; PFXSEEN=0
-while IFS= read -r r; do
-  [ -n "$r" ] || continue
-  PFXSEEN=1
-  pfx=$(dirname "$r")
-  for i in 1 2 3 4 5 6 7 8 9 10; do prefix_busy "$pfx" || break; read -r -t 1 _ < /dev/null; done
-  prefix_busy "$pfx" && die "Proton is still running for this game. Wait a few seconds and run this again."
-  if LC_ALL=C grep -qxF "$LINE" "$r"; then
-    echo "Proton prefix: override already set."; PFX=1; continue
-  fi
-  if LC_ALL=C awk '/^\[Software\\\\Wine\\\\DllOverrides\]/ {f=1; next} f && /^$/ {f=0} f && /^"\*?version"=/ {found=1} END {exit !found}' "$r"; then
-    echo "Proton prefix: a different setting for version.dll is already there. Left alone: $r"; continue
-  fi
-  LC_ALL=C grep -q '^\[Software\\\\Wine\\\\DllOverrides\]' "$r" || { echo "Proton prefix: no DLL override list in $r. Left alone."; continue; }
-  cp -p "$r" "$r.kcddlss-backup" || die "Could not back up $r."
-  LC_ALL=C awk -v line="$LINE" '
-    /^\[Software\\\\Wine\\\\DllOverrides\]/ {f=1}
-    f && /^$/ {print line; f=0}
-    {print}
-    END {if (f) print line}' "$r.kcddlss-backup" > "$r.kcddlss-tmp" && mv -f "$r.kcddlss-tmp" "$r" ||
-    die "Could not edit $r (backup: $r.kcddlss-backup)."
-  echo "Proton prefix: override added (backup: user.reg.kcddlss-backup)."; PFX=1
-done < <(steam_libs | while IFS= read -r lib; do
-           r=$lib/steamapps/compatdata/379430/pfx/user.reg; [ -f "$r" ] && echo "$(cd "$(dirname "$r")" && pwd -P)/user.reg"
-         done | awk '!seen[$0]++')
-[ $PFXSEEN = 1 ] || echo "Proton prefix: none found for this game yet (it appears after the first start)."
+if steam_copy; then
+  PFX=0; PFXSEEN=0
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    PFXSEEN=1
+    pfx=$(dirname "$r")
+    for i in 1 2 3 4 5 6 7 8 9 10; do prefix_busy "$pfx" || break; sleep 1; done
+    prefix_busy "$pfx" && die "Proton is still running for this game. Wait a few seconds and run this again."
+    if prefix_has "$r"; then
+      echo "Proton prefix: override already set."; PFX=1; continue
+    fi
+    if LC_ALL=C awk '/^\[Software\\\\Wine\\\\DllOverrides\]/ {f=1; next} f && /^$/ {f=0} f && /^"\*?version"=/ {found=1} END {exit !found}' "$r"; then
+      echo "Proton prefix: a different setting for version.dll is already there. Left alone: $r"; continue
+    fi
+    LC_ALL=C grep -q '^\[Software\\\\Wine\\\\DllOverrides\]' "$r" || { echo "Proton prefix: no DLL override list in $r. Left alone."; continue; }
+    cp -p "$r" "$r.kcddlss-backup" || die "Could not back up $r."
+    LC_ALL=C awk -v line="$LINE" '
+      /^\[Software\\\\Wine\\\\DllOverrides\]/ {f=1}
+      f && /^$/ {print line; f=0}
+      {print}
+      END {if (f) print line}' "$r.kcddlss-backup" > "$r.kcddlss-tmp" && mv -f "$r.kcddlss-tmp" "$r" ||
+      die "Could not edit $r (backup: $r.kcddlss-backup)."
+    echo "Proton prefix: override added (backup: user.reg.kcddlss-backup)."; PFX=1
+  done < <(steam_libs | while IFS= read -r lib; do
+             r=$lib/steamapps/compatdata/379430/pfx/user.reg; [ -f "$r" ] && echo "$(cd "$(dirname "$r")" && pwd -P)/user.reg"
+           done | awk '!seen[$0]++')
+  [ $PFXSEEN = 1 ] || echo "Proton prefix: none found for this game yet (it appears after the first start)."
 
-# 3. Steam launch option (Steam must be closed)
-LO=0; LOSKIP=
-mapfile -t cfgs < <(user_configs)
-if [ ${#cfgs[@]} -eq 0 ]; then
-  echo "Steam launch option: no Steam user settings found."; LOSKIP=nosteam
-elif ! command -v python3 >/dev/null; then
-  echo "Steam launch option: python3 is missing, so it can't be added automatically."; LOSKIP=nopython
-elif lo_py check "${cfgs[@]}"; then
-  echo "Steam launch option: already set."; LO=1
-elif ! wait_steam_closed; then
-  LOSKIP=running
-else
-  echo "Steam launch option:"
-  lo_py add "${cfgs[@]}" && LO=1
-fi
-if [ $LO = 0 ]; then
-  SUG=
-  [ ${#cfgs[@]} -gt 0 ] && command -v python3 >/dev/null && SUG=$(lo_py suggest "${cfgs[0]}" 2>/dev/null)
-  [ -n "$SUG" ] || SUG='WINEDLLOVERRIDES="version=n,b" %command%'
-  echo
-  if [ $PFX = 1 ]; then
-    echo "Steam launch option: not added. The mod still loads through the Proton prefix setting."
-    echo "To add the launch option as well (it survives a reset of the prefix), close Steam and run this"
-    echo "again, or add it yourself:"
+  # 3. Steam launch option (Steam must be closed)
+  LO=0; LOSKIP=
+  mapfile -t cfgs < <(user_configs)
+  if [ ${#cfgs[@]} -eq 0 ]; then
+    echo "Steam launch option: no Steam user settings found."; LOSKIP=nosteam
+  elif ! command -v python3 >/dev/null; then
+    echo "Steam launch option: python3 is missing, so it can't be added automatically."; LOSKIP=nopython
+  elif lo_py check "${cfgs[@]}"; then
+    echo "Steam launch option: already set."; LO=1
+  elif ! wait_steam_closed; then
+    LOSKIP=running
   else
-    echo "IMPORTANT: the mod will not load yet. Close Steam and run this again, or add the launch option yourself:"
+    echo "Steam launch option:"
+    lo_py add "${cfgs[@]}" && LO=1
   fi
-  echo "  Steam: right-click Kingdom Come: Deliverance > Properties > General > Launch Options, and set it to:"
-  echo "    $SUG"
-  echo "  Heroic/Lutris: add the environment variable WINEDLLOVERRIDES with the value version=n,b"
+  if [ $LO = 0 ]; then
+    SUG=
+    CONFLICT=0
+    if [ ${#cfgs[@]} -gt 0 ] && command -v python3 >/dev/null; then
+      SUG=$(lo_py suggest "${cfgs[@]}" 2>/dev/null)
+      lo_py conflict "${cfgs[@]}" && CONFLICT=1
+    fi
+    echo
+    if [ $CONFLICT = 1 ]; then
+      echo "IMPORTANT: the mod will not load yet. The game's launch options give version.dll another setting, and that one"
+      echo "wins. Change the launch options yourself:"
+    elif [ $PFX = 1 ]; then
+      echo "Steam launch option: not added. The mod still loads through the Proton prefix setting."
+      echo "To add the launch option as well (it survives a reset of the prefix), close Steam and run this"
+      echo "again, or add it yourself:"
+    else
+      echo "IMPORTANT: the mod will not load yet. Close Steam and run this again, or add the launch option yourself:"
+    fi
+    if [ -n "$SUG" ]; then
+      echo "  Steam: right-click Kingdom Come: Deliverance > Properties > General > Launch Options, and set it to:"
+      echo "    $SUG"
+    else
+      echo "  Steam: right-click Kingdom Come: Deliverance > Properties > General > Launch Options."
+      echo "  If the field is empty, enter: WINEDLLOVERRIDES=\"version=n,b\" %command%"
+      echo "  If something is there already, keep it:"
+      echo "  - without a WINEDLLOVERRIDES in it, put this directly in front of %command%: env WINEDLLOVERRIDES=version=n,b"
+      echo "    (no %command% in it: put the line above in front of it);"
+      echo "  - with one, put its whole value in single quotes and start it with version=n,b, for example"
+      echo "    WINEDLLOVERRIDES='version=n,b;dxgi=n,b'"
+    fi
+  fi
+else
+  echo
+  echo "IMPORTANT: this copy of the game is not started by Steam. The mod loads only after you add this environment"
+  echo "variable to the game's settings in Heroic, Lutris or whatever starts it:"
+  echo "    name WINEDLLOVERRIDES, value version=n,b"
 fi
 
-cp -f "$SELF/Uninstall-Linux-SteamDeck.sh" "$GAME/KCDDLSS-Uninstall.sh" &&
+cp --remove-destination "$SELF/Uninstall-Linux-SteamDeck.sh" "$GAME/KCDDLSS-Uninstall.sh" &&
   echo "Uninstaller copied to the game folder: KCDDLSS-Uninstall.sh"
-cp -f "$SELF/README.txt" "$GAME/KCDDLSS-README.txt" 2>/dev/null
+cp --remove-destination "$SELF/README.txt" "$GAME/KCDDLSS-README.txt" 2>/dev/null
 echo
 echo "Done. Start the game. If upscaling cannot run, the game shows the reason in the top left corner for 20 seconds."
 @STD@echo "If $BN/KCDDLSS.log does not appear, the loader did not start: see README.txt. \"no usable NGX core\" in the log on an"

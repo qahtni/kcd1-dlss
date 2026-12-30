@@ -88,14 +88,14 @@ PY
   sed 's/\r$//; s/$/\r/' "$OPTI_LIC" > "$O/Licenses/OptiScaler-LICENSE.txt"
 fi
 # 0.8.0: no Mods/KCDDLSS pak any more; the plugin adds the menu rows in memory (tools/asi/menu_rows.h from tools/menu-mod/MM_AdvancedGraphics.xml)
-fill() { sed -e "/^$DROP/d" -e "s/^$KEEP//" "$1" | sed -e "s/@OPTI_VERSION@/$OPTI_VERSION/g; s/@OPTI_SHA@/$OPTI_SHA/; s/@OPTI_SIZE@/$OPTI_SIZE/" -e "s/@VERSION@/$VER/g; s/@ASI_SHA@/$ASI_SHA/; s/@UAL_SHA@/$UAL_SHA/; s/@DLSS_SHA@/$DLSS_SHA/; s/@ASI_SIZE@/$(stat -c %s "$ASI")/; s/@UAL_SIZE@/$(stat -c %s "$UAL")/; s/@DLSS_SIZE@/$(stat -c %s "$DLSS")/; s/@DLSS_VERSION@/$DLSS_VERSION/g; s/@FG_SIZES@/$FG_SIZES/g; s/@FG_SHAS@/$FG_SHAS/g; s/@KNOWN_SIZES@/$KNOWN_SIZES/g; s/@KNOWN_SHAS@/$KNOWN_SHAS/g"; }
+fill() { python3 -I "$R/kcd_render.py" kcddlss "$1" | sed -e "/^$DROP/d" -e "s/^$KEEP//" | sed -e "s/@OPTI_VERSION@/$OPTI_VERSION/g; s/@OPTI_SHA@/$OPTI_SHA/; s/@OPTI_SIZE@/$OPTI_SIZE/" -e "s/@VERSION@/$VER/g; s/@ASI_SHA@/$ASI_SHA/; s/@UAL_SHA@/$UAL_SHA/; s/@DLSS_SHA@/$DLSS_SHA/; s/@ASI_SIZE@/$(stat -c %s "$ASI")/; s/@UAL_SIZE@/$(stat -c %s "$UAL")/; s/@DLSS_SIZE@/$(stat -c %s "$DLSS")/; s/@DLSS_VERSION@/$DLSS_VERSION/g; s/@FG_SIZES@/$FG_SIZES/g; s/@FG_SHAS@/$FG_SHAS/g; s/@KNOWN_SIZES@/$KNOWN_SIZES/g; s/@KNOWN_SHAS@/$KNOWN_SHAS/g"; }
 for f in Install-Windows.bat Uninstall-Windows.bat Report-Windows.bat README.txt OPTISCALER.txt; do src=$f; [ -n "$OPTI" ] && [ "$f" = OPTISCALER.txt ] && src=OPTISCALER-included.txt; fill "$R/$src" | sed 's/\r$//; s/$/\r/' > "$S/$f"; done
 for f in Install-Linux-SteamDeck.sh Uninstall-Linux-SteamDeck.sh; do
-  fill "$R/$f" | python3 -I -c 'import sys; s=sys.stdin.read(); py=open(sys.argv[1]).read().rstrip("\n"); assert s.count("@LAUNCH_OPTION_PY@\n")==1; sys.stdout.write(s.replace("@LAUNCH_OPTION_PY@\n", py+"\n"))' "$R/launch_option.py" > "$S/$f"
+  fill "$R/$f" > "$S/$f"
   chmod 755 "$S/$f"; bash -n "$S/$f"
 done
 # 1.1.1: the Mac installer and uninstaller are one script, it goes by its own name (standard download only)
 [ -n "$OPTI" ] || for f in Install-Mac.sh Uninstall-Mac.sh; do fill "$R/Mac.sh" > "$S/$f"; chmod 755 "$S/$f"; bash -n "$S/$f"; done
-! grep -l '@[A-Z_]*@' "$S"/*.sh "$S"/*.bat "$S"/*.txt
+if grep -l '@[A-Z_]*@' "$S"/*.sh "$S"/*.bat "$S"/*.txt; then echo "these files still have an unfilled @NAME@"; exit 1; fi   # not "! grep": set -e does not stop there
 mkdir -p dist; rm -f "$OUT"; (cd "$STAGE" && 7z a -t7z -mx=9 "$OLDPWD/$OUT" "$TOP" >/dev/null)
 7z t "$OUT" >/dev/null && echo "built $OUT $(stat -c %s "$OUT") bytes, sha256 $(sha256sum "$OUT" | cut -c1-12), DLSS $DLSS_VERSION"

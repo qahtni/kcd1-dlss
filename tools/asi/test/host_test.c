@@ -18,6 +18,13 @@ int main(int argc, char **argv)
     w = LoadLibraryExA(argv[2], NULL, DONT_RESOLVE_DLL_REFERENCES);   /* first: the plugin's DllMain then finds it by name */
     if (!w) { printf("FAIL  WHGame.dll did not map (error %lu)\n", GetLastError()); return 1; }
     a = LoadLibraryA(p); if (!a) { printf("FAIL  plugin did not load (error %lu)\n", GetLastError()); return 1; }
+    {   /* a second copy ("KCDDLSS - Copy.asi") must do nothing */
+        char c[1024]; snprintf(c, sizeof c, "%s\\KCDDLSS - Copy.asi", argv[1]);
+        if (CopyFileA(p, c, FALSE) && !LoadLibraryA(c)) { printf("FAIL  second copy did not load (error %lu)\n", GetLastError()); return 1; }
+        snprintf(c, sizeof c, "%s\\KCDDLSS - Copy.log", argv[1]); f = fopen(c, "rb"); n = f ? (long)fread(line, 1, sizeof line - 1, f) : 0; line[n] = 0; if (f) fclose(f);
+        if (!strstr(line, "another copy of KCDDLSS.asi is already loaded") || strstr(line, "config:")) { printf("FAIL  second copy: it did not stop: %s\n", line); return 1; }
+        DeleteFileA(c);
+    }
     Sleep(argc > 4 ? atoi(argv[4]) : 9000);   /* past the plugin's 6 s startup tick: its threads must survive a game that never starts */
     snprintf(p, sizeof p, "%s\\KCDDLSS.log", argv[1]);
     f = fopen(p, "rb"); if (!f) { printf("FAIL  no KCDDLSS.log\n"); return 1; }

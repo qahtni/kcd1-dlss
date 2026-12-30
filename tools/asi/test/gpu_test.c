@@ -2,10 +2,12 @@
  *   sharpen(): Sharpness 0 hands DLSS's output through; flat areas and alpha stay as they are; an edge gets steeper, more with more strength;
  *              nothing is pushed to black or white; no reference is left over.
  *   HDR: fold and unfold give the same picture back up to 25 times paper white, DLSS's input stays in 0..1, sharpening a highlight invents nothing.
+ *   With "proxy" on the command line: motion blur and screen effects through a context that wraps the real one, both hooked (ReShade).
  *   hook_ctx(): a context whose function table another plugin has replaced (as KCDHDR does) is neither hooked twice nor lost.
- * Cannot test: DLSS itself, the game. Run: see ../test.sh. Exit code = failed checks. */
+ * Cannot test: DLSS itself, the game. Run: see ../test.sh. Exit code is nonzero on failure. */
 #include "../kcd_dlss.c"
 static int t_fail, t_n;
+#include "finish_d3d_test.h"
 static void t_out(const char *s) { DWORD n = 0, w; while (s[n]) n++; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s, n, &w, NULL); }
 static void t_num(int x) { char b[12]; int k = 11, m = x < 0; if (m) x = -x; b[k] = 0; do { b[--k] = (char)('0' + x % 10); x /= 10; } while (x); if (m) b[--k] = '-'; t_out(b + k); }
 static void t_check(int ok, const char *what, int line) { t_n++; if (!ok) { t_fail++; t_out("FAIL  gpu line "); t_num(line); t_out(": "); t_out(what); t_out("\n"); } }
@@ -128,6 +130,8 @@ static void test_motion(void)   /* VelocityDilate: hair is repaired, a still per
     ID3D11DeviceContext_ClearState(C); REL(zs); REL(vs); REL(z); REL(v); REL(g_mv.rtv); g_mv.rtv_of = NULL; REL(g_dl.mv); g_prev_proj[14] = 0;
 }
 static ID3D11SamplerState *bound(int cs) { ID3D11SamplerState *s = NULL; if (cs) ID3D11DeviceContext_CSGetSamplers(C, 0, 1, &s); else ID3D11DeviceContext_PSGetSamplers(C, 0, 1, &s); if (s) ID3D11SamplerState_Release(s); return s; }
+/* nothing bound at all; wined3d keeps the UAVs when only targets are set, Windows drops them */
+static void om_none(void) { ID3D11UnorderedAccessView *no[8] = { 0 }; UINT k[8] = { 0 }; ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews(C, 0, NULL, NULL, 0, 8, no, k); }
 static void test_samplers(void)   /* the mip bias: pixel stage, scene target with depth, and exchanged when the target changes */
 {
     static BYTE r[0x10000]; BYTE *old = g_wh_base; ID3D11Texture2D *lo, *hi, *z; ID3D11RenderTargetView *vl = NULL, *vh = NULL; ID3D11DepthStencilView *dv = NULL; ID3D11SamplerState *a = NULL, *b = NULL, *t; D3D11_SAMPLER_DESC d; CtxState s;
@@ -146,9 +150,31 @@ static void test_samplers(void)   /* the mip bias: pixel stage, scene target wit
     ctx_save(C, &s); ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vh, NULL); T(bound(0) == a); ctx_restore(C, &s); T(bound(0) == t && g_sc_on);
     ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vh, NULL); T(bound(0) == a); ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &b); T(bound(0) == b);
     ctx_save(C, &s); ctx_restore(C, &s); T(bound(0) == b && !g_sc_on);
+    {   /* outputs with UAVs beside them, with a gap; none lost, no reference left over */
+        D3D11_TEXTURE2D_DESC ud; ID3D11Texture2D *ut = NULL; ID3D11UnorderedAccessView *u = NULL, *list[3] = { 0 }, *got[7] = { 0 }; ID3D11RenderTargetView *r0 = NULL, *r1 = NULL; ULONG n0, n1; int i; const UINT k3[3] = { (UINT)-1, (UINT)-1, (UINT)-1 };
+        memset(&ud, 0, sizeof ud); ud.Width = ud.Height = 64; ud.MipLevels = ud.ArraySize = 1; ud.Format = DXGI_FORMAT_R32_FLOAT; ud.SampleDesc.Count = 1; ud.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        T(SUCCEEDED(ID3D11Device_CreateTexture2D(D, &ud, NULL, &ut)) && SUCCEEDED(ID3D11Device_CreateUnorderedAccessView(D, (ID3D11Resource *)ut, NULL, &u)));
+        list[0] = NULL; list[1] = u; ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews(C, 1, &vh, NULL, 1, 2, list, k3);
+        IUnknown_AddRef((IUnknown *)u); n0 = IUnknown_Release((IUnknown *)u);
+        ctx_save(C, &s); T(s.om.nrt == 1 && s.om.nuav == 2 && s.om.uav[1] == u); om_none(); ctx_restore(C, &s);
+        ID3D11DeviceContext_OMGetRenderTargetsAndUnorderedAccessViews(C, 1, &r0, NULL, 1, 7, got); T(r0 == vh); T(got[1] == u); T(!got[0] && !got[2]); REL(r0); for (i = 0; i < 7; i++) REL(got[i]);
+        IUnknown_AddRef((IUnknown *)u); n1 = IUnknown_Release((IUnknown *)u); T(n0 == n1);
+        om_none();
+        ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vh, NULL); ctx_save(C, &s); T(s.om.nrt == 1 && !s.om.nuav); ctx_restore(C, &s); ID3D11DeviceContext_OMGetRenderTargets(C, 1, &r1, NULL); T(r1 == vh); REL(r1);
+        REL(u); REL(ut);
+    }
     ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vl, dv); T(bound(0) != b); g_sc_bias = -2; ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); t = bound(0); ID3D11SamplerState_GetDesc(t, &d); T(d.MipLODBias == -2.0f);
     g_sc_bias = 0; ID3D11DeviceContext_OMSetRenderTargets(C, 1, &vh, NULL); T(bound(0) == a);   /* DLSS off */
     ID3D11DeviceContext_ClearState(C); REL(vl); REL(vh); REL(dv); REL(lo); REL(hi); REL(z); REL(a); REL(b); g_wh_base = old;
+}
+/* a context that wraps the real one, as ReShade's: every function calls the same one of the real context through its table */
+static struct { void **vt; ID3D11DeviceContext *real; } g_px;
+static ID3D11DeviceContext *px_make(ID3D11DeviceContext *real)
+{
+    BYTE *c = VirtualAlloc(NULL, 8192, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE), *q; void **vt = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); int i, k;
+    static const BYTE code[10] = { 0x48, 0x8b, 0x49, 0x08, 0x48, 0x8b, 0x01, 0xff, 0xa0, 0 };   /* rcx = this->real; jmp [vtable + 8 * i] */
+    for (i = 0; i < 160; i++) { q = c + 16 * i; for (k = 0; k < 9; k++) q[k] = code[k]; *(DWORD *)(q + 9) = (DWORD)(8 * i); vt[i] = q; }
+    g_px.vt = vt; g_px.real = real; return (ID3D11DeviceContext *)&g_px;
 }
 static void test_table(void)   /* after test_samplers: the context is hooked */
 {
@@ -162,11 +188,22 @@ static void test_table(void)   /* after test_samplers: the context is hooked */
     T(g_vt_over == theirs && g_vt_under == ours); T(theirs[33] == code + 33 * 16 && theirs[10] == code + 10 * 16); T(g_ctxh_n == n); T(ctxh_find(C) == 0);
     ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); ID3D11DeviceContext_PSGetSamplers(C, 0, 1, &s); T(s == a); REL(s);   /* an endless loop would end here */
     ID3D11DeviceContext_OMSetRenderTargets(C, 0, NULL, NULL);
-    { DWORD o; VirtualProtect(&ours[33], 8, PAGE_READWRITE, &o); ours[33] = (void *)g_ctxh[0].omrt; VirtualProtect(&ours[33], 8, o, &o); } hook_ctx(C); T(ours[33] == (void *)my_OMSetRT);                                   /* the runtime put its own back: repaired behind their table */
+    { DWORD o; VirtualProtect(&ours[33], 8, PAGE_READWRITE, &o); ours[33] = (void *)g_ctxh[0].omrt; VirtualProtect(&ours[33], 8, PAGE_READONLY, &o); } hook_ctx(C); T(ours[33] == (void *)my_OMSetRT);
+    { MEMORY_BASIC_INFORMATION m; T(VirtualQuery(&ours[33], &m, sizeof m) && (m.Protect & 0xcc)); }   /* and not locked again: another program may be about to write there */                                   /* the runtime put its own back: repaired behind their table */
     *(void ***)C = ours; hook_ctx(C); T(g_ctxh_n == n);
     for (i = 0; i < 6; i++) { static const int ix[6] = { 10, 26, 32, 61, 65, 70 }; plain[ix[i]] = (void *)g_ctxh[0].ss[i]; } plain[33] = (void *)g_ctxh[0].omrt; plain[34] = (void *)g_ctxh[0].omrtuav; plain[36] = (void *)g_ctxh[0].omds;
     *(void ***)C = plain; hook_ctx(C); T(plain[33] == (void *)my_OMSetRT && g_ctxh_n == n + 1 && g_reach == NULL);          /* one that goes past us: hooked as before */
     ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &a); *(void ***)C = ours; ID3D11DeviceContext_ClearState(C); REL(a); REL(C2); REL(D2);
+}
+/* ENB's context with KCDHDR's table over it: a call comes to us with a table we have never seen. It has to go on to ENB's function, not to that of the first context we know. */
+static void test_table_wrapped(void)
+{
+    ID3D11DeviceContext *p = px_make(C); void **wrap = *(void ***)p, *f = wrap[33]; static void *tab[160]; int i, n; BYTE *code = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); void *e;
+    hook_ctx(p); n = ctxh_find(p); T(n > 0 && wrap[33] == (void *)my_OMSetRT && (void *)g_ctxh[n].omrt == f);
+    for (i = 0; i < 160; i++) { e = &wrap[i]; code[i * 16] = 0x48; code[i * 16 + 1] = 0xb8; memcpy(code + i * 16 + 2, &e, 8); code[i * 16 + 10] = 0xff; code[i * 16 + 11] = 0x20; tab[i] = code + i * 16; }
+    *(void ***)p = tab; T(ctxh_find(p) == n);
+    if (ctxh_find(p) == n) { ID3D11DeviceContext_OMSetRenderTargets(p, 0, NULL, NULL); ID3D11DeviceContext_PSSetSamplers(p, 0, 0, NULL); T(ctx_real(p) == C); }
+    hook_ctx(p); T(ctxh_find(p) == n && tab[33] == code + 33 * 16); ID3D11DeviceContext_OMSetRenderTargets(p, 0, NULL, NULL);   /* and after it has been looked at */
 }
 static void test_blur(void)   /* depth of field: one glowing pixel does not get through the halving step, everything else as the game has it */
 {
@@ -342,13 +379,17 @@ static int WINAPI fake_convert(ID3D11Texture2D *from, ID3D11RenderTargetView *rt
     VirtualProtect(&vt[12], 2 * sizeof(void *), PAGE_READWRITE, &old); vt[13] = (void *)g_ctxh[ctxh_find(C)].draw; vt[12] = (void *)g_ctxh[ctxh_find(C)].drawi; VirtualProtect(&vt[12], 2 * sizeof(void *), old, &tmp);
     return 1;
 }
+static ID3D11Texture2D *g_t_bb;
+static HRESULT STDMETHODCALLTYPE t_getbuffer(void *s, UINT i, REFIID id, void **o) { (void)s; (void)i; (void)id; *o = g_t_bb; ID3D11Texture2D_AddRef(g_t_bb); return S_OK; }
 static void test_overlay(void)
 {
+    static void *t_scvt[18]; static void **t_sc = t_scvt; static BYTE t_self[R_SWAPCHAIN + 16];
     static const char vsrc[] = "float4 vs(uint i : SV_VertexID) : SV_Position { return float4(i & 1 ? 1 : -1, i & 2 ? -1 : 1, 0, 1); }", psrc[] = "float4 ps() : SV_Target { return float4(1, 0, 0, 0.5); }";
     const UINT b = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; PFN_D3DCompile compile = (PFN_D3DCompile)(void *)GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"); ID3D10Blob *code = NULL; FgTex keep = g_fg.hud;
     ID3D11VertexShader *vs = NULL; ID3D11PixelShader *ps; ID3D11BlendState *bs = NULL; ID3D11Buffer *vb = NULL, *ib = NULL; D3D11_BUFFER_DESC bd; D3D11_BLEND_DESC bl; D3D11_VIEWPORT vp = { 0, 0, W, W, 0, 1 }, half_ = { 0, 0, W / 2, W, 0, 1 };
     static const unsigned short idx[6] = { 0, 1, 2, 2, 1, 3 }; D3D11_SUBRESOURCE_DATA in; ID3D11Texture2D *to, *other; ID3D11RenderTargetView *rt = NULL, *rto = NULL, *now = NULL; int k, i, x, bad; UINT st, zero = 0; ULONG refs;
     T(compile && SUCCEEDED(compile(vsrc, sizeof vsrc - 1, NULL, NULL, NULL, "vs", "vs_5_0", 0, 0, &code, NULL))); T(SUCCEEDED(ID3D11Device_CreateVertexShader(D, ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code), NULL, &vs))); REL(code);
+    t_scvt[9] = (void *)t_getbuffer; *(void **)(t_self + R_SWAPCHAIN) = &t_sc;
     ps = dof_compile(D, psrc, sizeof psrc - 1); T(ps != NULL);
     memset(&bd, 0, sizeof bd); bd.ByteWidth = 256; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER; T(SUCCEEDED(ID3D11Device_CreateBuffer(D, &bd, NULL, &vb)));
     memset(&in, 0, sizeof in); in.pSysMem = idx; bd.ByteWidth = sizeof idx; bd.BindFlags = D3D11_BIND_INDEX_BUFFER; T(SUCCEEDED(ID3D11Device_CreateBuffer(D, &bd, &in, &ib)));
@@ -362,6 +403,7 @@ static void test_overlay(void)
     for (k = 0; k < 10; k++) {   /* 0 overlay, 1 overlay as six indices, 2 overlay and then interface, 3 interface first, 4 only interface, 5 a quad over half the screen, 6 on another target, 7 no frame generation this frame, 8 two overlays, 9 two overlays with KCDHDR */
         ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)to, 0, NULL, src, W * 4, 0); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)g_fg.hud.t11, 0, NULL, src, W * 4, 0);
         ID3D11DeviceContext_ClearState(C); g_fg.have = k != 7; g_fg.ten = k == 9; if (k == 9) g_hd.Convert = (PFN_KCDHDR_Convert)fake_convert; ov_arm(C, (ID3D11Resource *)to); T((g_ov.c == C) == (k != 7));
+        if (k == 0 || k == 8) { g_t_bb = to; g_cfg.showinfo = 1; info_draw((BYTE *)t_self); g_cfg.showinfo = 0; T(g_ov.watch && g_ov.c == C); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)to, 0, NULL, src, W * 4, 0); }   /* the status line comes before the overlays */
         ID3D11DeviceContext_VSSetShader(C, vs, NULL, 0); ID3D11DeviceContext_PSSetShader(C, ps, NULL, 0); ID3D11DeviceContext_OMSetBlendState(C, bs, NULL, 0xffffffffu); ID3D11DeviceContext_IASetIndexBuffer(C, ib, DXGI_FORMAT_R16_UINT, 0);
         ID3D11DeviceContext_OMSetRenderTargets(C, 1, k == 6 ? &rto : &rt, NULL); ID3D11DeviceContext_RSSetViewports(C, 1, k == 5 ? &half_ : &vp);
 #define QUAD(STRIDE) do { st = STRIDE; ID3D11DeviceContext_IASetVertexBuffers(C, 0, 1, &vb, &st, &zero); if (k == 1) { ID3D11DeviceContext_IASetPrimitiveTopology(C, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ID3D11DeviceContext_DrawIndexed(C, 6, 0, 0); } \
@@ -385,13 +427,115 @@ static void test_overlay(void)
     REL(vs); REL(ps); REL(bs); REL(vb); REL(ib); REL(rt); REL(rto); REL(to); REL(other);
 }
 
+/* screen effects after the upscaler: the game's draws are kept and repeated on the full-size picture. After test_table: through the real hook. The right answer = the same effects drawn straight on a full-size scene */
+#define LW 64
+typedef struct { ID3D11Texture2D *t[5]; ID3D11RenderTargetView *rt[5]; ID3D11ShaderResourceView *sr[5]; UINT w; int old; } LGame;   /* 0 scene, 1 its copy, 2 half the size, 3 the frame before, 4 a mask as large as the scene */
+static struct { LGame *g; ID3D11VertexShader *vs; ID3D11InputLayout *il; ID3D11PixelShader *copy, *sharp; ID3D11Buffer *vb, *cb, *ib; ID3D11SamplerState *ss; ID3D11BlendState *bs; int indexed, part, held, mask; ULONG refs; } g_lt;
+static void lt_draw(LGame *g, int to, int t0, int t1, ID3D11PixelShader *ps, float k, ID3D11BlendState *bs)
+{
+    static const float tri[3][4] = { { -1, 1, 0, 0 }, { 3, 1, 2, 0 }, { -1, -3, 0, 2 } }; D3D11_MAPPED_SUBRESOURCE m; D3D11_VIEWPORT vp = { 0, 0, 0, 0, 0, 1 }; ID3D11ShaderResourceView *sr[2]; UINT st = 16, off = 32; int i; static ID3D11ShaderResourceView *const none[2];
+    ID3D11DeviceContext_Map(C, (ID3D11Resource *)g_lt.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m); memcpy((BYTE *)m.pData + 32 + 6 * 16, tri, sizeof tri); ID3D11DeviceContext_Unmap(C, (ID3D11Resource *)g_lt.vb, 0);
+    ID3D11DeviceContext_Map(C, (ID3D11Resource *)g_lt.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m); for (i = 0; i < 4; i++) ((float *)m.pData)[i] = k; ID3D11DeviceContext_Unmap(C, (ID3D11Resource *)g_lt.cb, 0);
+    ID3D11DeviceContext_PSSetShaderResources(C, 0, 2, none); vp.Width = vp.Height = (float)(to >= 2 ? g->w / 2 : g->w); if (g_lt.part && to == 0) vp.Height /= 2; ID3D11DeviceContext_OMSetRenderTargets(C, 1, &g->rt[to], NULL); ID3D11DeviceContext_RSSetViewports(C, 1, &vp);
+    sr[0] = g->sr[t0]; sr[1] = t1 >= 0 ? g->sr[g_lt.mask && t1 == 2 ? 4 : t1] : NULL; ID3D11DeviceContext_PSSetShaderResources(C, 0, 2, sr); ID3D11DeviceContext_PSSetSamplers(C, 0, 1, &g_lt.ss); ID3D11DeviceContext_PSSetConstantBuffers(C, 0, 1, &g_lt.cb);
+    ID3D11DeviceContext_VSSetShader(C, g_lt.vs, NULL, 0); ID3D11DeviceContext_PSSetShader(C, ps, NULL, 0); ID3D11DeviceContext_IASetInputLayout(C, g_lt.il); ID3D11DeviceContext_IASetVertexBuffers(C, 0, 1, &g_lt.vb, &st, &off);
+    ID3D11DeviceContext_IASetPrimitiveTopology(C, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ID3D11DeviceContext_OMSetBlendState(C, bs, NULL, 0xffffffffu);
+    if (g_lt.indexed) { ID3D11DeviceContext_IASetIndexBuffer(C, g_lt.ib, DXGI_FORMAT_R16_UINT, 0); ID3D11DeviceContext_DrawIndexed(C, 3, 0, 6); } else   /* without an index buffer Wine hangs */ ID3D11DeviceContext_Draw(C, 3, 6);
+    ID3D11DeviceContext_Map(C, (ID3D11Resource *)g_lt.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m); memset(m.pData, 0, 256); ID3D11DeviceContext_Unmap(C, (ID3D11Resource *)g_lt.vb, 0);   /* the game writes on */
+    ID3D11DeviceContext_Map(C, (ID3D11Resource *)g_lt.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m); memset(m.pData, 0, 16); ID3D11DeviceContext_Unmap(C, (ID3D11Resource *)g_lt.cb, 0);
+}
+static void lt_copy(LGame *g) { ID3D11DeviceContext_OMSetRenderTargets(C, 0, NULL, NULL); ID3D11DeviceContext_CopyResource(C, (ID3D11Resource *)g->t[1], (ID3D11Resource *)g->t[0]); }
+static void lt_sharp(void *fx) { LGame *g = g_lt.g; (void)fx; lt_copy(g); lt_draw(g, 2, 1, -1, g_lt.copy, 1, NULL); lt_draw(g, 0, 1, 2, g_lt.sharp, 3, NULL); }
+static void lt_ghost(void *fx) { LGame *g = g_lt.g; (void)fx; if (g->old) lt_draw(g, 0, 3, -1, g_lt.copy, 0.75f, g_lt.bs); lt_copy(g); lt_draw(g, 3, 1, -1, g_lt.copy, 1, NULL); g->old = 1; }
+static LGame lt_game(UINT w)
+{
+    LGame g; int i; const UINT b = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; g.w = w; g.old = 0;
+    for (i = 0; i < 5; i++) { g.t[i] = mktex(i == 2 || i == 3 ? w / 2 : w, i == 2 || i == 3 ? w / 2 : w, b, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, NULL, 0); g.rt[i] = NULL; g.sr[i] = NULL; T(SUCCEEDED(ID3D11Device_CreateRenderTargetView(D, (ID3D11Resource *)g.t[i], NULL, &g.rt[i]))); T(SUCCEEDED(ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)g.t[i], NULL, &g.sr[i]))); }
+    return g;
+}
+static int lt_same(const BYTE *a, const BYTE *b, int n) { int i; for (i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
+static void lt_free(LGame *g) { int i; for (i = 0; i < 5; i++) { REL(g->rt[i]); REL(g->sr[i]); IUnknown_AddRef((IUnknown *)g->t[i]); T(IUnknown_Release((IUnknown *)g->t[i]) == 1); REL(g->t[i]); } }
+static DWORD WINAPI lt_other(void *p) { (void)p; g_lt.held = late_here() || is_inner(); inner_set(1); inner_set(0); return 0; }
+static void test_late(void)
+{
+    static const char vsrc[] = "void vs(float2 p : POSITION, float2 t : TEXCOORD0, out float2 o : TEXCOORD0, out float4 q : SV_Position) { q = float4(p, 0, 1); o = t; }",
+        csrc[] = "Texture2D<float4> a : register(t0); SamplerState l : register(s0); cbuffer B : register(b0) { float4 k; }; float4 ps(float2 t : TEXCOORD0) : SV_Target { return float4(a.Sample(l, t).rgb, k.x); }",
+        ssrc[] = "Texture2D<float4> a : register(t0), b : register(t1); SamplerState l : register(s0); cbuffer B : register(b0) { float4 k; }; float4 ps(float2 t : TEXCOORD0) : SV_Target { return lerp(b.Sample(l, t), a.Sample(l, t), k.x); }";
+    const D3D11_INPUT_ELEMENT_DESC el[2] = { { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 }, { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0 } };
+    static BYTE pic[4][LW * 2 * LW * 2 * 4], small_[LW * LW * 4], want[LW * 2 * LW * 2 * 4], got[LW * 2 * LW * 2 * 4], o[LW * LW * 4]; PFN_D3DCompile compile = (PFN_D3DCompile)(void *)GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"); ID3D10Blob *code = NULL;
+    static void *vt[2][FX_VT_SLOTS]; void *obj[2] = { vt[0], vt[1] }; const int P = LW * 2 * 4; D3D11_BUFFER_DESC bd; D3D11_SAMPLER_DESC sd; D3D11_BLEND_DESC bl; LGame lo, hi; ID3D11Texture2D *up; ID3D11Resource *r; int i, f, k, bad, mode = g_cfg.mode, n0 = g_fx_n; void *fx0 = g_fx[0].fx, *fx1 = g_fx[1].fx; ULONG refs;
+    T(compile && SUCCEEDED(compile(vsrc, sizeof vsrc - 1, NULL, NULL, NULL, "vs", "vs_5_0", 0, 0, &code, NULL))); T(SUCCEEDED(ID3D11Device_CreateVertexShader(D, ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code), NULL, &g_lt.vs)));
+    T(SUCCEEDED(ID3D11Device_CreateInputLayout(D, el, 2, ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code), &g_lt.il))); REL(code);
+    T((g_lt.copy = dof_compile(D, csrc, sizeof csrc - 1)) != NULL); T((g_lt.sharp = dof_compile(D, ssrc, sizeof ssrc - 1)) != NULL);
+    memset(&bd, 0, sizeof bd); bd.ByteWidth = 256; bd.Usage = D3D11_USAGE_DYNAMIC; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER; T(SUCCEEDED(ID3D11Device_CreateBuffer(D, &bd, NULL, &g_lt.vb)));
+    bd.ByteWidth = 16; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; T(SUCCEEDED(ID3D11Device_CreateBuffer(D, &bd, NULL, &g_lt.cb)));
+    { static const unsigned short ix[3] = { 0, 1, 2 }; D3D11_SUBRESOURCE_DATA in; memset(&in, 0, sizeof in); in.pSysMem = ix; memset(&bd, 0, sizeof bd); bd.ByteWidth = 6; bd.BindFlags = D3D11_BIND_INDEX_BUFFER; T(SUCCEEDED(ID3D11Device_CreateBuffer(D, &bd, &in, &g_lt.ib))); }
+    memset(&sd, 0, sizeof sd); sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.ComparisonFunc = D3D11_COMPARISON_NEVER; T(SUCCEEDED(ID3D11Device_CreateSamplerState(D, &sd, &g_lt.ss)));
+    memset(&bl, 0, sizeof bl); bl.RenderTarget[0].BlendEnable = TRUE; bl.RenderTarget[0].SrcBlend = bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_SRC_ALPHA; bl.RenderTarget[0].DestBlend = bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA; bl.RenderTarget[0].BlendOp = bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; bl.RenderTarget[0].RenderTargetWriteMask = 15; T(SUCCEEDED(ID3D11Device_CreateBlendState(D, &bl, &g_lt.bs)));
+    for (f = 0; f < 4; f++) for (i = 0; i < (int)sizeof pic[0]; i++) pic[f][i] = (BYTE)(i % 4 == 3 ? 255 : 60 + ((i / 4 % (LW * 2) / 5 + i / P / 7 + f * 3) * (37 + i % 4 * 11)) % 130);
+    for (i = 0; i < (int)sizeof small_; i++) small_[i] = (BYTE)(i % 200);
+    lo = lt_game(LW); hi = lt_game(LW * 2); up = mktex(LW * 2, LW * 2, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, NULL, 0);
+    IUnknown_AddRef((IUnknown *)lo.t[0]); refs = IUnknown_Release((IUnknown *)lo.t[0]);
+    memset(&g_late, 0, sizeof g_late); g_late.hooked = 1; for (i = 0; i < LATE_N; i++) g_late.ix[i] = -1;
+    vt[0][6] = (void *)lt_sharp; vt[1][6] = (void *)lt_ghost; g_fx[0].fx = &obj[0]; g_fx[0].orig_vt = vt[0]; g_fx[1].fx = &obj[1]; g_fx[1].orig_vt = vt[1]; g_late.ix[0] = 0; g_late.ix[LATE_GHOST] = 1; g_cfg.mode = 3; g_cfg.latefx = 1;
+#define SMALL() do { ID3D11DeviceContext_OMSetRenderTargets(C, 0, NULL, NULL); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)lo.t[0], 0, NULL, small_, LW * 4, 0); g_lt.g = &lo; } while (0)
+#define SAME(X) (readback((ID3D11Resource *)lo.t[0], o, LW * 4), lt_same(o, small_, sizeof o) ? (X) : !(X))   /* 1: the small scene is as it was, 0: the game has drawn into it */
+#define PASS(F) (ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)up, 0, NULL, pic[F], P, 0), ID3D11DeviceContext_ClearState(C), late_pass(D, C, (ID3D11Resource *)up, (ID3D11Resource *)lo.t[0]))
+    ID3D11DeviceContext_ClearState(C); SMALL(); late_render(&obj[0]); T(SAME(0)); T(g_late.n == 0);   /* no picture from the upscaler yet: the game draws */
+    T(PASS(0) == (ID3D11Resource *)up); T(g_late.run && g_late.scene == (void *)lo.t[0]);
+    for (f = 0; f < 4; f++) {   /* sharpening in the first two frames, trails in all */
+        ID3D11DeviceContext_ClearState(C); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)hi.t[0], 0, NULL, pic[f], P, 0); g_lt.g = &hi; if (f < 2) lt_sharp(NULL); if (f) lt_ghost(NULL); /* ours begin one frame later: the first picture is only kept */ ID3D11DeviceContext_ClearState(C); readback((ID3D11Resource *)hi.t[0], want, P);
+        SMALL(); if (f < 2) late_render(&obj[0]); late_render(&obj[1]); T(SAME(1)); T(g_late.n == (f < 2 ? 2 : 0) + (f > 0)); ID3D11DeviceContext_ClearState(C);
+        IUnknown_AddRef((IUnknown *)lo.t[0]); T(IUnknown_Release((IUnknown *)lo.t[0]) == refs);   /* the scene can be the back buffer: nothing may hold it */
+        r = PASS(f); T(g_late.n == 0 && g_late.mn == 0); T(r != (ID3D11Resource *)up); readback(r, got, P);
+        for (bad = k = 0, i = 0; i < (int)sizeof got; i++) { int e = got[i] - want[i]; if (e < 0) e = -e; if (i % 4 == 3) continue; if (e > 3) bad++; if (e > k) k = e; }
+        T(bad == 0); t_out("note  gpu: effects after the upscaler, frame "); t_num(f); t_out(": largest difference to a full-size scene "); t_num(k); t_out("\n");
+    }
+    T(!g_late.bad); T(g_late.t[3] != NULL && g_late.md[0].Width == LW);
+    /* an effect that covers only the upper half: below it is this frame's picture, not an older one */
+    g_lt.part = 1; ID3D11DeviceContext_ClearState(C); ID3D11DeviceContext_UpdateSubresource(C, (ID3D11Resource *)hi.t[0], 0, NULL, pic[0], P, 0); g_lt.g = &hi; lt_sharp(NULL); ID3D11DeviceContext_ClearState(C); readback((ID3D11Resource *)hi.t[0], want, P);
+    SMALL(); late_render(&obj[0]); g_lt.part = 0; r = PASS(0); readback(r, got, P); for (bad = i = 0; i < (int)sizeof got; i++) { int e = got[i] - want[i]; if (i % 4 != 3 && (e > 3 || e < -3)) bad++; } T(bad == 0);
+#ifndef OLD_CODE
+    SMALL(); late_render(&obj[0]); T(g_late.n > 0); late_frame(); T(!g_late.n && !g_late.mn && !g_late.run); SMALL(); late_render(&obj[0]); T(SAME(0)); PASS(0);   /* a new frame, the upscaler did not come */
+    g_bf_on = 1; SMALL(); late_render(&obj[0]); i = g_late.n; late_render(&obj[0]); T(g_late.n == 2 * i && g_late.run); late_frame(); g_bf_on = 0; PASS(0);              /* twice in one frame: nothing is lost */
+    g_late.failed = 1; late_again(); T(!g_late.failed); T(!is_inner());
+    /* a second thread draws meanwhile: it is not the effect, and it does not touch this thread's mark */
+    { HANDLE th; inner_set(1); g_late.on = 1; g_late.tid = GetCurrentThreadId(); T(late_here()); g_lt.held = 7; th = CreateThread(NULL, 0, lt_other, NULL, 0, NULL); WaitForSingleObject(th, INFINITE); CloseHandle(th); T(g_lt.held == 0); T(is_inner()); inner_set(0); T(!is_inner()); g_late.on = 0; }
+    /* a mask as large as the scene and of the same format is not the scene: the game draws the effect */
+    { ID3D11ShaderResourceView *half = lo.sr[2]; SMALL(); g_lt.mask = 1; late_render(&obj[0]); T(g_late.bad == 1); T(SAME(0)); T(!g_late.n && !g_late.mn && !g_late.copy); g_lt.mask = 0; T(lo.sr[2] == half); g_late.bad = 0; PASS(0);
+      g_bf_on = 1; SMALL(); late_render(&obj[1]); i = g_late.n; T(i > 0); g_lt.mask = 1; late_render(&obj[0]); g_lt.mask = 0; g_bf_on = 0; T(g_late.n == i && g_late.bad == 1); g_late.bad = 0; PASS(0);   /* only the effect itself is given back, not the one before it */
+      g_late.copy = up; late_frame(); T(!g_late.copy); g_late.copy = up; PASS(0); T(!g_late.copy); }
+    /* the copy of a small texture follows the view, not only the texture */
+    { LateDraw *q = (LateDraw *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *q); ID3D11Texture2D *ty = mktex(16, 16, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, DXGI_FORMAT_R8G8B8A8_TYPELESS, D3D11_USAGE_DEFAULT, NULL, 0), *own; ID3D11ShaderResourceView *a = NULL, *b = NULL; D3D11_SHADER_RESOURCE_VIEW_DESC v, w; D3D11_TEXTURE2D_DESC sd2;
+      tex_desc((ID3D11Resource *)lo.t[0], &sd2); memset(&v, 0, sizeof v); v.Format = DXGI_FORMAT_R8G8B8A8_UNORM; v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY; v.Texture2DArray.MipLevels = v.Texture2DArray.ArraySize = 1;
+      T(SUCCEEDED(ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)ty, &v, &a))); v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; memset(&v.Texture2D, 0, sizeof v.Texture2D); v.Texture2D.MipLevels = 1; T(SUCCEEDED(ID3D11Device_CreateShaderResourceView(D, (ID3D11Resource *)ty, &v, &b)));
+      q->to = -1; q->part = 1; q->st.ps_st.srv[0] = a; T(!late_srvs(D, C, q, &sd2)); own = q->tx[0].t; ID3D11ShaderResourceView_GetDesc(q->st.ps_st.srv[0], &w); T(w.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY); REL(q->st.ps_st.srv[0]); (void)own;
+      q->st.ps_st.srv[0] = b; T(!late_srvs(D, C, q, &sd2)); ID3D11ShaderResourceView_GetDesc(q->st.ps_st.srv[0], &w); T(w.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D); REL(q->st.ps_st.srv[0]); REL(q->tx[0].t); REL(q->tx[0].v); REL(ty); HeapFree(GetProcessHeap(), 0, q); }
+#endif
+    SMALL(); late_render(&obj[0]); T(SAME(1)); SMALL(); late_render(&obj[0]); T(SAME(0)); T(!g_late.run && g_late.n == 0);   /* the upscaler did not come: the game draws again */
+    PASS(0); g_cfg.latefx = 0; PASS(0); SMALL(); late_render(&obj[0]); T(SAME(0)); g_cfg.latefx = 1; PASS(0); T(!g_late.old_ok);
+    g_cfg.mode = MODE_NATIVE; PASS(0); SMALL(); late_render(&obj[0]); T(SAME(0)); g_cfg.mode = 3; PASS(0);
+    SMALL(); g_late.scene = up; late_render(&obj[0]); T(SAME(0)); T(!g_late.bad); PASS(0);             /* another picture (the inventory): not ours */
+    g_lt.indexed = 1; SMALL(); late_render(&obj[0]); T(g_late.bad == 1); T(g_late.mn == 0 || g_late.n); g_lt.indexed = 0; PASS(0); SMALL(); late_render(&obj[0]); T(SAME(0)); PASS(0);   /* a draw of another kind: stays with the game for good */
+    ID3D11DeviceContext_ClearState(C); late_free(); T(!g_late.t[0] && !g_late.d[0]); memset(&g_late, 0, sizeof g_late); g_fx[0].fx = fx0; g_fx[1].fx = fx1; g_fx[0].orig_vt = g_fx[1].orig_vt = NULL; g_fx_n = n0; g_cfg.mode = mode;
+    lt_free(&lo); lt_free(&hi); REL(up); REL(g_lt.vs); REL(g_lt.il); REL(g_lt.copy); REL(g_lt.sharp); REL(g_lt.vb); REL(g_lt.cb); REL(g_lt.ib); REL(g_lt.ss); REL(g_lt.bs);
+#undef SMALL
+#undef SAME
+#undef PASS
+}
+
 void gpu_entry(void)
 {
     typedef HRESULT (WINAPI *PFN_Create)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
     HMODULE m = LoadLibraryW(L"d3d11.dll"); PFN_Create create = (PFN_Create)(void *)GetProcAddress(m, "D3D11CreateDevice");
     InitializeCriticalSection(&g_log_cs);
     if (FAILED(create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &D, NULL, &C))) { t_out("FAIL  gpu: no D3D11 device (needs a display: xvfb-run)\n"); ExitProcess(1); }
-    test_sharpen(); test_hdr(); test_info(); test_blur(); test_avg(); test_motion(); test_samplers(); test_table(); test_edge(); test_mblur(); test_fade(); test_overlay();
+    {   const WCHAR *l = GetCommandLineW(); int i; for (i = 0; l[i]; i++) if (l[i] == ' ' && l[i + 1] == 'p' && l[i + 2] == 'r' && l[i + 3] == 'o') {
+            ID3D11DeviceContext *real = C; C = px_make(real); hook_ctx(C); hook_ctx(real); T(g_ctxh_n == 2 && (*(void ***)C)[33] == (void *)my_OMSetRT && (*(void ***)real)[33] == (void *)my_OMSetRT);
+            test_blur(); test_edge(); test_mblur(); test_late();
+            t_out(t_fail ? "FAIL  gpu test: proxy " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed through a wrapped context\n"); finish_test(t_fail);
+        } }
+    test_sharpen(); test_hdr(); test_info(); test_blur(); test_avg(); test_motion(); test_samplers(); test_table(); test_table_wrapped(); test_edge(); test_mblur(); test_fade(); test_overlay(); test_late();
     t_out(t_fail ? "FAIL  gpu test: " : "ok    gpu test: "); t_num(t_n - t_fail); t_out(" checks passed"); if (t_fail) t_out(" (some FAILED, see above)"); t_out("\n");
-    ExitProcess((UINT)t_fail);
+    finish_test(t_fail);
 }

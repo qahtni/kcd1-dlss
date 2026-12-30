@@ -68,11 +68,11 @@ tasklist /fi "imagename eq KingdomCome.exe" 2>nul | find /i "KingdomCome.exe" >n
 if not exist "%B%\KCDDLSS.asi" echo KCDDLSS.asi is MISSING from %BN%: the mod is not installed in this game folder.
 if not exist "%B%\version.dll" echo version.dll is MISSING from %BN%: nothing loads the mod. Run the installer again; if it disappears again, an antivirus is removing it.
 set "CUR="
-if exist "%B%\version.dll" call :size "%B%\version.dll" CUR
+if exist "%B%\version.dll" for %%Z in ("%B%\version.dll") do set "CUR=%%~zZ"
 if defined CUR if "%CUR%"=="%UAL_SIZE%" echo version.dll is this mod's loader, Ultimate ASI Loader.
 if defined CUR if not "%CUR%"=="%UAL_SIZE%" echo version.dll is a DIFFERENT file, %CUR% bytes, not this mod's loader. If it is not an ASI loader, the mod never loads.
 set "CUR2="
-if exist "%B%\dinput8.dll" call :size "%B%\dinput8.dll" CUR2
+if exist "%B%\dinput8.dll" for %%Z in ("%B%\dinput8.dll") do set "CUR2=%%~zZ"
 if defined CUR2 if "%CUR2%"=="%UAL_SIZE%" echo dinput8.dll is this mod's second copy of the loader.
 if defined CUR2 if not "%CUR2%"=="%UAL_SIZE%" echo dinput8.dll is a DIFFERENT file, %CUR2% bytes: another mod's loader.
 if not defined CUR2 echo dinput8.dll is not there: older install. Run the installer of this version to add the second loader copy.
@@ -102,63 +102,8 @@ rem Short enough to paste into a comment: no NGX / module / per-frame lines, at 
 powershell -NoProfile -Command "$c = @{}; Get-Content -LiteralPath $env:L -TotalCount 4000 | ForEach-Object { $_ -replace '^\d\d:\d\d:\d\d\.\d+ ', '' } | Where-Object { if ($_ -match '^\s*$|^NGX\[|^env: module|^probe:|^sampler cache:|^res:|^mv:') { $false } elseif ($_ -match 'unsupported|SELF-CHECK|differ|fail|cannot|unresolved|not installed|skipped') { $true } else { $k = $_.Substring(0, [Math]::Min(11, $_.Length)); $c[$k] = 1 + $c[$k]; $c[$k] -le 3 } } | Select-Object -First 60 | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) + ' ...' } else { $_ } }" 2>nul
 exit /b
 
-:size
-set "%~2=%~z1"
-exit /b
 
+rem Paths go to the subroutines in variables (T, L), not as arguments: "call" expands a second time and would eat a % in a folder name.
 rem Game folder search: around this file, the dragged folder, then what Steam, GOG and Epic have written down themselves.
 rem Sets GAME and B, the folder in Bin that holds KingdomCome.exe (its name differs: Win64, on Epic Win64MasterMasterEpicPGO).
-:findgame
-set "GAME=" & set "B="
-call :trydir "%SELF%\..\.."
-if defined GAME exit /b
-call :trydir "%SELF%"
-if defined ARG for %%S in ("" "\.." "\..\.." "\..\..\..") do call :trydir "%ARG%%%~S"
-if defined GAME exit /b
-set "STEAM="
-for /f "tokens=2,*" %%A in ('reg query "HKCU\Software\Valve\Steam" /v SteamPath 2^>nul ^| find /i "SteamPath"') do set "STEAM=%%B"
-if not defined STEAM set "STEAM=%ProgramFiles(x86)%\Steam"
-set "STEAM=%STEAM:/=\%"
-call :trylib "%STEAM%"
-rem Steam writes this file in UTF-8: without the code page a library in a folder with letters like u-umlaut is not found.
-set "CP="
-for /f "tokens=2 delims=:." %%C in ('chcp') do set "CP=%%C"
-chcp 65001 >nul 2>nul
-if exist "%STEAM%\steamapps\libraryfolders.vdf" for /f usebackq^ tokens^=2^,4^ delims^=^" %%A in ("%STEAM%\steamapps\libraryfolders.vdf") do if /i "%%A"=="path" call :trylib "%%B"
-if defined CP chcp %CP% >nul 2>nul
-if defined GAME exit /b
-rem GOG: the folder of every installed game is in the registry
-for %%K in ("HKLM\SOFTWARE\WOW6432Node\GOG.com\Games" "HKLM\SOFTWARE\GOG.com\Games") do for /f "tokens=2,*" %%A in ('reg query %%K /s /v path 2^>nul ^| find "REG_SZ"') do call :trydir "%%B"
-if defined GAME exit /b
-rem Epic: one text file per installed game, with a line  "InstallLocation": "D:\\Games\\KingdomComeDeliverance",
-if defined CP chcp 65001 >nul 2>nul
-for %%F in ("%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item") do for /f "tokens=2,3 delims=:" %%A in ('findstr /i "InstallLocation" "%%~fF" 2^>nul') do (set "L=%%A:%%B" & call :tryepic)
-if defined CP chcp %CP% >nul 2>nul
-if defined GAME exit /b
-call :trydir "%ProgramFiles(x86)%\GOG Galaxy\Games\Kingdom Come Deliverance"
-call :trydir "%ProgramFiles%\Epic Games\KingdomComeDeliverance"
-exit /b
-:trylib
-if defined GAME exit /b
-set "L=%~1"
-set "L=%L:\\=\%"
-call :trydir "%L%\steamapps\common\KingdomComeDeliverance"
-exit /b
-:tryepic
-set "L=%L:"=%"
-set "L=%L:,=%"
-for /f "tokens=*" %%P in ("%L%") do set "L=%%P"
-set "L=%L:\\=\%"
-call :trydir "%L%"
-exit /b
-rem Any folder in Bin with KingdomCome.exe counts. With more than one the known names win: Epic's (some players have a
-rem copy of it named Win64, but Epic starts its own), then Win64 (the others are backups such as "Win64 - Copy").
-:trydir
-if defined GAME exit /b
-if exist "%~1\Bin\Win64MasterMasterEpicPGO\KingdomCome.exe" set "B=%~f1\Bin\Win64MasterMasterEpicPGO"
-if not defined B if exist "%~1\Bin\Win64\KingdomCome.exe" set "B=%~f1\Bin\Win64"
-if not defined B for /d %%V in ("%~1\Bin\*") do if exist "%%~fV\KingdomCome.exe" set "B=%%~fV"
-if not defined B exit /b
-set "GAME=%~f1"
-for %%V in ("%B%") do set "BN=Bin\%%~nxV"
-exit /b
+@KCD_FINDGAME@

@@ -69,6 +69,7 @@ pl = dec('DEC_SETPSF', E['FN_SETPSF'], 'FN_PLOOKUP'); ok &= match_at(pl, 'SIG_FN
 for k in decs['DEC_SETPSF']: dec('DEC_SETPSF', E['FN_SETPSF'], k)
 for k in decs['DEC_PLOOKUP']: dec('DEC_PLOOKUP', pl, k)
 for k in decs['DEC_GENMIPS']: dec('DEC_GENMIPS', E['FN_GENMIPS'], k)
+n = len(rx(sigs['SIG_FN_COPYSCR']).findall(img, t0, t0 + tl)); print('SIG_FN_COPYSCR:', n, 'matches (reached through a vtable, the plugin checks it in the game)'); ok &= n >= 1
 step = struct.unpack_from('<d', img, E['STEP_PTR'])[0]; print('step', step); assert step == 0.025
 print('A1 bytes', img[E['A1_SITE']:E['A1_SITE'] + 2].hex())
 print('entry', img[r:r + 7].hex())

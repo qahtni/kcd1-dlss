@@ -169,11 +169,10 @@ static int dcs_is_stub(HMODULE m)
 }
 static void dcs_install(ID3D11DeviceContext *c)
 {
-    static int stub = -1; void **vt = *(void ***)c; DWORD old, tmp;
+    static int stub = -1; void **vt = *(void ***)c;
     if (stub < 0) stub = GetModuleHandleW(L"winemetal.dll") && dcs_is_stub(mod_of(vt[2]));
     if (!stub || !readable((const BYTE *)&vt[DCS_SLOT], 8) || vt[DCS_SLOT] == (void *)my_SwapState) return;
-    if (!VirtualProtect(&vt[DCS_SLOT], sizeof(void *), PAGE_READWRITE, &old)) { LOG(log_s("mac: this DXMT lacks SwapDeviceContextState and it cannot be added: turn the Steam overlay off")); return; }
+    if (!table_open(&vt[DCS_SLOT], sizeof(void *))) { LOG(log_s("mac: this DXMT lacks SwapDeviceContextState and it cannot be added: turn the Steam overlay off")); return; }
     vt[DCS_SLOT] = (void *)my_SwapState;
-    VirtualProtect(&vt[DCS_SLOT], sizeof(void *), old, &tmp);
     LOG(log_s("mac: this DXMT lacks SwapDeviceContextState (the Steam overlay calls it, the game would close): added"));
 }

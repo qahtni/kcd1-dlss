@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.0.6 (2026-12-30)
+
+- Fix: drunk, or after a hit on the head, everything that moved left hard, separate copies behind, most visible with DLAA. The game draws its effects for the whole screen on its small picture before the upscale, and the upscaler kept them and moved them along. Ten of these effects (drunkenness, hits on the head, poison, the witch and bane potions, water on the screen, frost, the kill camera) are now drawn on the finished, full-size picture, by the game's own draws, so they look as in the original game and are sharper below native resolution. `CleanScreenEffects = 0` turns this off.
+- Fix: Frame Generation did nothing next to ENB: the game ran, but no frames were generated. ENB hands the game its own versions of the graphics objects, and the mod did not find the real ones behind them. Next to ENB the depth of field step of the mod could also freeze the game, for example in the pause menu. The mod now does all its work on the real graphics device. With ENB and KCDHDR together the game crashed at the start. Tested with ENB 0.360.
+- Fix: switching to a mode with a smaller picture while playing, for example from Off to Performance, could lose the graphics device: DLSS switched itself off with "DLSS could not be created". Seen on NVIDIA cards under Windows, depending on what was on the screen, in all versions of the mod. The cause is in the game: right after the switch it still copies parts of the picture at positions from the old size. The mod now holds these copies back for the first frames after a change of the size.
+- Fix: on a PC that had been running for more than 24 days without a restart, the mod did nothing: no upscaling below native, and the menu rows had no effect.
+- Fix: Reset on the Advanced Graphics page did not reset the mod's rows. The upscaling mode goes back to what a new installation picks for your screen.
+- Fix: with DLSS off, a new window size was forgotten when DLSS was turned on again, and the window jumped back to the old one.
+- Fix: with ReShade, motion blur was still drawn before the upscaler, with the jagged edges that 2.0.4 fixed.
+- Fix: with the status line on (`ShowInfo`), blood, low health and similar effects ran at the game's own frame rate again under Frame Generation.
+- Fix: possible crash at the start with an old or incomplete `nvngx.dll`. The game now stays at its native resolution.
+- Fix: a choice in the menu was lost when `KCDDLSS.ini` was locked at that moment, for example by a virus scanner or an editor. It is now saved a little later.
+- `KCDDLSS.ini` may be saved as Unicode (UTF-16), and `On` and `Off` work as values. A line without a proper value keeps the default instead of 0.
+- Fix: with two copies of `KCDDLSS.asi` in the folders of the loader both worked on the game at once. The second one now does nothing and says so in its log.
+- Fix: `SmoothRipples = 0` had no effect with the 30 FPS Grass & Water Fix installed: that mod then did it.
+- Fix: with Frame Generation and KCDHDR, a frame that could not be converted was shown as an older picture, and when HDR could not start, the 10-bit swap chain could stay in place for an 8-bit picture.
+- `KCDDLSS.ini`: a comment behind a value stays when a choice in the menu is saved, and a decimal comma works.
+- Safer next to other plugin mods: memory of the game that the mod has changed is no longer locked again, which could have crashed another mod that was writing there. The menu rows also go into a page that another mod has rewritten without line breaks.
+- Installers for all systems: Kingdom Come: Deliverance II is no longer taken for the game. The archive may be extracted into the game folder. The loader stays when another mod's plugin lies in a folder below `scripts`, `plugins` or `update`. A file that cannot be deleted is reported instead of "Done". The uninstallers leave files in the licence and D3D12_Optiscaler folders that did not come from this mod. The uninstaller in a game folder only works on that copy of the game.
+- Windows installer: works with `%` in a folder name, a comma in an Epic path, write-protected files, and as administrator with another account.
+- Linux installer: Steam's settings are only changed for the copy that Steam starts, not for one from Heroic or Lutris. Linked game folders are found, it waits until Proton has closed its registry, and existing launch options with more than one entry are handled. Launch options inside quotes are left alone, and the installer says so when they keep the mod from loading. With two copies of the game in Steam, removing the mod from one leaves the settings for the other, also when the other one is on a drive that is not connected.
+
 ## 2.0.5 (2026-12-28)
 
 - Fix: grass and bushes behind the depth of field sparkled for a second or two when a conversation started. The game blurs its small picture before the upscale, and that picture is made of other pixels in every frame, so the blur turned bright pixels into small discs that jumped about. The blurred background is now averaged over the last frames first: 91 to 92 % less flicker in what the upscaler gets, same brightness. Part of `StableBlur`.

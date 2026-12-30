@@ -10,14 +10,14 @@ mkdir -p out
 if [ $# -ge 1 ]; then
   python3 -I gen_sig.py "$1" patchb/cave.bin 6d sig.h        # 0x6d = offset of the return jump in cave.bin
 fi
-CFLAGS="-isystem ffx -Os -s -Wall -Wextra -ffreestanding -fno-builtin -fno-stack-protector \
-  -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns -fno-ident -mno-stack-arg-probe \
+CFLAGS="-isystem ffx -Os -s -Wall -Wextra -ffreestanding -fno-builtin -fno-stack-protector -fno-strict-aliasing \
+  -fasynchronous-unwind-tables -fno-tree-loop-distribute-patterns -fno-ident -mno-stack-arg-probe \
   -shared -nostdlib -nostartfiles -Wl,-e,DllMain -Wl,--dynamicbase,--nxcompat,--high-entropy-va -Wl,--no-insert-timestamp"
 # Streamline part (DLSS Frame Generation): C++ because of NVIDIA's headers, no C++ runtime
-CXXFLAGS="-std=c++17 -isystem sl -Os -Wall -Wextra -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector -fno-asynchronous-unwind-tables -fno-ident -mno-stack-arg-probe"
+CXXFLAGS="-std=c++17 -isystem sl -Os -Wall -Wextra -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector -fno-strict-aliasing -fasynchronous-unwind-tables -fno-ident -mno-stack-arg-probe"
 x86_64-w64-mingw32-g++ $CXXFLAGS -c fgsl.cpp -o out/fgsl.o
-# smooth water ripples: a copy of src/water/ of the 30 FPS Grass & Water Fix (change it there, then copy it)
-x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables \
+# Smooth water ripples are maintained in kcd1-shared/water.
+x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -ffreestanding -fno-builtin -fno-stack-protector -fno-strict-aliasing -fasynchronous-unwind-tables \
   -fno-tree-loop-distribute-patterns -fno-ident -mno-stack-arg-probe -c water/kcd_water.c -o out/water.o
 # release build (ships): diagnostics compiled out, the game console gets the bare minimum
 x86_64-w64-mingw32-windres version.rc -O coff -o out/version.res
